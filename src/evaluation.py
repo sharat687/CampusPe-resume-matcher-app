@@ -36,9 +36,8 @@ CLASS_NAMES = ["Unsuitable", "Partially Suitable", "Suitable"]
 def _determine_thresholds(y_values: np.ndarray) -> Tuple[float, float]:
     """Pick bucket cut-offs depending on whether scores are 0-1 or 0-100.
 
-    NOTE: 40/70 is not what the rest of the project uses. predict.py and the
-    dataset generator both use 30/60, so the "3-class accuracy" in train.py's
-    report measures different buckets from the labels users see.
+    30/60, the same cut-offs as predict.py and the dataset generator, so the
+    3-class accuracy matches the labels users see.
     NOTE: the 0-1 check looks at the max of whatever array it's given, so a test
     batch where every score happens to be <= 1.5 gets the wrong scale.
 
@@ -47,8 +46,8 @@ def _determine_thresholds(y_values: np.ndarray) -> Tuple[float, float]:
     """
     max_val = float(np.nanmax(y_values)) if len(y_values) > 0 else 100.0
     if max_val <= 1.5:
-        return 0.40, 0.70  # scores look like 0-1
-    return 40.0, 70.0      # scores look like 0-100
+        return 0.30, 0.60  # scores look like 0-1
+    return 30.0, 60.0      # scores look like 0-100
 
 
 def score_to_category(score: float, thresholds: Tuple[float, float]) -> str:
@@ -72,8 +71,7 @@ def classification_report_custom(
 ) -> Dict[str, Any]:
     """Bucket true and predicted scores into labels, then compute classification metrics.
 
-    Pass thresholds=(30.0, 60.0) to match the labels the app shows. The default
-    comes from _determine_thresholds (40/70).
+    By default the cut-offs come from _determine_thresholds (30/60, like the app).
 
     Returns:
         Accuracy, macro precision/recall/F1, per-class numbers, the confusion
@@ -201,7 +199,7 @@ def plot_results(
     model_name = results_dict.get("model_name", "Model")
     classification = results_dict["classification"]
     cm = classification["confusion_matrix"]
-    thresholds = classification.get("thresholds", (40.0, 70.0))
+    thresholds = classification.get("thresholds", (30.0, 60.0))
 
     sns.set_theme(style="whitegrid", font_scale=1.1)
 

@@ -13,7 +13,6 @@ import os
 import json
 import joblib
 import numpy as np
-from functools import lru_cache
 from pathlib import Path
 
 from src.preprocessing import preprocess_resume, preprocess_job_description, extract_structured_info
@@ -106,24 +105,34 @@ def _train_model_from_dataset(model_path):
     return model
 
 
-@lru_cache(maxsize=1)
+_MODEL = None
+
+
 def _load_model():
     """Load the saved model, or train one if there's no usable file.
 
-    Cached for the life of the process.
-    NOTE: lru_cache also caches a None. If training fails once (e.g. a timeout),
-    every later call gets the rule-based fallback until the process restarts.
+    A loaded model is kept for the life of the process. A failure isn't cached,
+    so the next call tries again instead of staying on the rule-based fallback.
     """
+    global _MODEL
+    if _MODEL is not None:
+        return _MODEL
+
+    model = None
     model_path = _get_model_path()
     if model_path.exists():
         try:
-            return joblib.load(model_path)
+            model = joblib.load(model_path)
         except Exception:
             pass  # Corrupt file, or pickled with another sklearn version. Retrain below.
-    try:
-        return _train_model_from_dataset(model_path)
-    except Exception:
-        return None
+    if model is None:
+        try:
+            model = _train_model_from_dataset(model_path)
+        except Exception:
+            model = None
+
+    _MODEL = model
+    return model
 
 
 def _get_suitability_label(score: float) -> str:

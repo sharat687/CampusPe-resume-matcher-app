@@ -244,6 +244,9 @@ def main():
     test_metrics = evaluate_model(
         best_model, X_test.values, y_test, best_model_name
     )
+    # The model was fitted on plain arrays, so pass the names separately
+    # for the feature importance plot.
+    test_metrics["feature_names"] = FEATURE_NAMES
     
     print(f"\n  Test Set Results ({best_model_name}):")
     for metric, value in test_metrics.items():
@@ -255,9 +258,8 @@ def main():
     print("STEP 7: CROSS-VALIDATION")
     print(f"{'='*60}")
     
-    # NOTE: this runs on ALL rows, test set included, so it isn't independent of
-    # the test numbers above. Use X_temp / y_temp to keep the test set untouched.
-    cv_results = cross_validate_model(best_model, X.values, y, cv=5)
+    # Train + validation rows only, so the test set stays untouched.
+    cv_results = cross_validate_model(best_model, X_temp.values, y_temp, cv=5)
     print(f"\n  5-Fold CV Results:")
     for metric, value in cv_results.items():
         if isinstance(value, float):
@@ -280,8 +282,6 @@ def main():
             metrics["predictions"] = model.predict(X_test.values)
             all_results[name] = metrics
     
-    # NOTE: test_metrics came from X_test.values (no column names), so the
-    # feature importance plot always says "not available".
     try:
         plot_results(test_metrics, str(PLOTS_DIR))
         print(f"  Plots saved to {PLOTS_DIR}/")

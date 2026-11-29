@@ -1,9 +1,8 @@
 """
-predict.py - Main prediction interface for Resume-Job Suitability Matching
+predict.py: the function the app (and anyone else) calls.
 
-This module provides the callable predict() function that takes a resume and
-job description as plain text and returns a JSON-serializable dictionary with
-matching score, suitability label, and detailed explanation.
+predict(resume, jd) takes two plain-text strings and returns a JSON-safe dict:
+the 0-100 score, a label, matched/missing skills and a written explanation.
 
 Usage:
     from src.predict import predict
@@ -29,9 +28,10 @@ from src.utils import (
 )
 
 
-# ============================================================
-# Score Interpretation Guide
-# ============================================================
+# What each score band means, shown in the UI and returned in the JSON.
+# NOTE: these bands (60/40/20) don't line up with the label cut-offs in
+# _get_suitability_label (60/30). A 35 is labelled "Partially Suitable" but
+# described here as a "Weak Match".
 SCORE_GUIDE = {
     "80-100": "Strong Match — Candidate meets or exceeds most requirements. "
               "High skill overlap, adequate experience, and appropriate qualifications.",
@@ -45,7 +45,7 @@ SCORE_GUIDE = {
               "requirements. Different domain or career level entirely."
 }
 
-# Education level mapping for display
+# Display names for the 0-5 levels from utils.parse_education_level().
 EDUCATION_LABELS = {
     0: "Unknown/Not Specified",
     1: "High School / Diploma",
@@ -57,12 +57,15 @@ EDUCATION_LABELS = {
 
 
 def _get_model_path():
-    """Get the path to the trained model file."""
+    """models/best_model.joblib, relative to the repo root."""
     base_dir = Path(__file__).parent.parent
     model_path = base_dir / "models" / "best_model.joblib"
     return model_path
 
 
+# Column order the model was trained with. This list also exists in train.py,
+# evaluate.py, feature_extraction.FEATURE_NAMES and again inside predict().
+# Keep them identical (better: import FEATURE_NAMES everywhere).
 MODEL_FEATURES = [
     "skill_match_ratio", "mandatory_skill_match", "optional_skill_match",
     "experience_match_ratio", "experience_gap", "education_match",
@@ -74,10 +77,14 @@ MODEL_FEATURES = [
 
 
 def _train_model_from_dataset(model_path):
-    """Train the Random Forest model from data/dataset.csv and save it.
+    """Train a Random Forest on data/dataset.csv and save it, if possible.
 
-    Used when no saved model exists (e.g. a fresh Streamlit Cloud deploy),
-    so the hosted app always runs the ML model rather than the rule-based fallback.
+    models/ isn't committed, so on a fresh Streamlit Cloud deploy this runs on the
+    first request: feature extraction for all 2,500 rows plus a random search.
+
+    NOTE: this always trains a Random Forest on the full dataset. That isn't the
+    model train.py would pick, and it has no held-out test set, so the metrics
+    in the README don't describe what the hosted app runs.
     """
     import pandas as pd
     from src.models import train_random_forest
@@ -99,19 +106,24 @@ def _train_model_from_dataset(model_path):
         model_path.parent.mkdir(parents=True, exist_ok=True)
         joblib.dump(model, model_path)
     except OSError:
-        pass  # read-only filesystem: keep the in-memory model
+        pass  # Read-only disk (some hosts): keep using the model in memory.
     return model
 
 
 @lru_cache(maxsize=1)
 def _load_model():
-    """Load the trained model pipeline, training it first if none is saved."""
+    """Load the saved model, or train one if there's no usable file.
+
+    Cached for the life of the process.
+    NOTE: lru_cache also caches a None. If training fails once (e.g. a timeout),
+    every later call gets the rule-based fallback until the process restarts.
+    """
     model_path = _get_model_path()
     if model_path.exists():
         try:
             return joblib.load(model_path)
         except Exception:
-            pass  # incompatible/corrupt file (e.g. scikit-learn version change): retrain
+            pass  # Corrupt file, or pickled with another sklearn version. Retrain below.
     try:
         return _train_model_from_dataset(model_path)
     except Exception:
@@ -119,13 +131,10 @@ def _load_model():
 
 
 def _get_suitability_label(score: float) -> str:
-    """
-    Convert a numeric score (0-100) to a suitability label.
-    
-    Score Ranges:
-        >= 60: Suitable
-        30-59: Partially Suitable
-        < 30:  Unsuitable
+    """Map a 0-100 score to a label: >=60 Suitable, >=30 Partially Suitable, else Unsuitable.
+
+    These cut-offs match data/generate_dataset.py. src/evaluation.py uses 40/70,
+    so the accuracy it reports is for different buckets than the ones users see.
     """
     if score >= 60:
         return "Suitable"
@@ -136,7 +145,11 @@ def _get_suitability_label(score: float) -> str:
 
 
 def _assess_experience(resume_info: dict, jd_info: dict) -> str:
-    """Generate a human-readable experience assessment."""
+    """One or two sentences comparing the candidate's years with the JD's.
+
+    NOTE: the years are printed as raw floats, so float maths can show up in the
+    text (e.g. a gap of 0.30000000000000004). Round before formatting.
+    """
     cand_exp = resume_info.get("experience_years", 0)
     req_exp = jd_info.get("experience_years", 0)
     
@@ -168,7 +181,10 @@ def _assess_experience(resume_info: dict, jd_info: dict) -> str:
 
 
 def _assess_qualification(resume_info: dict, jd_info: dict) -> str:
-    """Generate a human-readable qualification assessment."""
+    """Compare degree levels and list any certifications.
+
+    A missing degree on the resume is reported as "couldn't tell", not as a mismatch.
+    """
     cand_edu = resume_info.get("education_level", 0)
     req_edu = jd_info.get("education_level", 0)
     
@@ -207,15 +223,18 @@ def _generate_explanation(
     matched_skills: list,
     missing_skills: list
 ) -> str:
-    """Generate a detailed, human-readable prediction explanation."""
+    """Build the multi-line explanation shown under the score.
+
+    These thresholds are hand-picked and separate from the model. The text can
+    disagree with the score (a strong skills line next to a low number, say).
+    """
     explanations = []
     
-    # Overall assessment
     label = _get_suitability_label(score)
     explanations.append(f"Overall Suitability: {label} (Score: {score:.1f}/100)")
     explanations.append("")
     
-    # Skill analysis
+    # Skills (skill_ratio is read but only the mandatory ratio is used below).
     skill_ratio = features.get("skill_match_ratio", 0)
     mandatory_ratio = features.get("mandatory_skill_match", 0)
     
@@ -226,7 +245,9 @@ def _generate_explanation(
     else:
         explanations.append(f"❌ Weak skill alignment ({mandatory_ratio*100:.0f}% of required skills matched).")
     
-    # Experience analysis
+    # Experience.
+    # NOTE: experience_match_ratio is 0 when the JD gives no years, so this prints
+    # "Significant experience gap" for every JD without a years requirement.
     exp_match = features.get("experience_match_ratio", 0)
     exp_gap = features.get("experience_gap", 0)
     
@@ -237,7 +258,7 @@ def _generate_explanation(
     else:
         explanations.append(f"❌ Significant experience gap (gap: {abs(exp_gap):.1f} years).")
     
-    # Education analysis
+    # Education.
     edu_match = features.get("education_match", 0)
     if edu_match >= 1:
         explanations.append(f"✅ Education requirement satisfied.")
@@ -246,7 +267,7 @@ def _generate_explanation(
     else:
         explanations.append(f"❌ Education requirement not met.")
     
-    # Semantic similarity
+    # Plain text similarity (TF-IDF, so word overlap, not meaning).
     tfidf_sim = features.get("tfidf_cosine_sim", 0)
     if tfidf_sim >= 0.3:
         explanations.append(f"✅ High textual relevance between resume and job description (similarity: {tfidf_sim:.2f}).")
@@ -255,7 +276,7 @@ def _generate_explanation(
     else:
         explanations.append(f"❌ Low textual relevance — possible domain mismatch (similarity: {tfidf_sim:.2f}).")
     
-    # Key factors
+    # Skill lists, capped at 10 each so the box stays readable.
     explanations.append("")
     explanations.append("Key Factors:")
     
@@ -273,12 +294,11 @@ def _generate_explanation(
 
 
 def predict(resume: str, job_description: str) -> dict:
-    """
-    Evaluate candidate-job suitability.
-    
-    Takes a resume and job description as plain text and returns a comprehensive
-    suitability assessment as a JSON-serializable dictionary.
-    
+    """Score how well a resume fits a job description.
+
+    Uses the trained model if one can be loaded or trained, and a weighted
+    rule-based formula if not. Empty input gives back a 0 score with an error note.
+
     Args:
         resume (str): Full text of the candidate's resume.
         job_description (str): Full text of the job description/posting.
@@ -300,9 +320,9 @@ def predict(resume: str, job_description: str) -> dict:
         >>> print(result['matching_score'])
         72.5
         >>> print(result['suitability'])
-        'Partially Suitable'
+        'Suitable'
     """
-    # Input validation
+    # NOTE: a non-string argument (None is fine, but e.g. a number) crashes on .strip().
     if not resume or not resume.strip():
         return {
             "matching_score": 0,
@@ -329,7 +349,9 @@ def predict(resume: str, job_description: str) -> dict:
             "confidence_notes": ["ERROR: Empty job description provided. Cannot make a prediction."]
         }
     
-    # ---- Step 1: Extract structured information ----
+    # Step 1: parse both documents.
+    # NOTE: skill_db / all_skills are never used, and extract_features() below
+    # parses both texts again, so every request does the regex work twice.
     skill_db = get_skill_database()
     all_skills = set()
     for category_skills in skill_db.values():
@@ -338,16 +360,16 @@ def predict(resume: str, job_description: str) -> dict:
     resume_info = extract_structured_info(resume, is_resume=True)
     jd_info = extract_structured_info(job_description, is_resume=False)
     
-    # ---- Step 2: Extract features ----
+    # Step 2: the 17 model features.
     features = extract_features(resume, job_description)
     
-    # ---- Step 3: Get prediction from model ----
+    # Step 3: score it, with the model if we have one.
     confidence_notes = []
     
     model = _load_model()
     
     if model is not None:
-        # Use trained ML model
+        # Same list as MODEL_FEATURES above. Duplicated, so easy to get out of sync.
         feature_names = [
             "skill_match_ratio", "mandatory_skill_match", "optional_skill_match",
             "experience_match_ratio", "experience_gap", "education_match",
@@ -364,18 +386,17 @@ def predict(resume: str, job_description: str) -> dict:
             score = float(np.clip(raw_score, 0, 100))
             confidence_notes.append("Prediction made using trained ML model.")
         except Exception as e:
-            # Fallback to rule-based if model prediction fails
+            # e.g. a model saved with a different feature count. Don't crash the UI.
             score = _rule_based_score(features)
             confidence_notes.append(f"ML model prediction failed ({str(e)}). Using rule-based fallback.")
     else:
-        # Fallback: Rule-based scoring when no model is available
         score = _rule_based_score(features)
         confidence_notes.append(
             "No trained ML model found. Using rule-based scoring. "
             "Run 'python train.py' to train the ML model for better predictions."
         )
     
-    # ---- Step 4: Determine matched and missing skills ----
+    # Step 4: matched skills use every JD skill, missing ones only the required ones.
     resume_skills = set(s.lower() for s in resume_info.get("skills", []))
     jd_required_skills = set(s.lower() for s in jd_info.get("required_skills", []))
     jd_all_skills = set(s.lower() for s in jd_info.get("skills", []))
@@ -383,7 +404,8 @@ def predict(resume: str, job_description: str) -> dict:
     matched_skills = sorted(list(resume_skills & jd_all_skills))
     missing_mandatory = sorted(list(jd_required_skills - resume_skills))
     
-    # Add non-skill missing requirements
+    # Experience and degree shortfalls go into the same list as sentences, so the
+    # UI shows them as "skill" badges too.
     missing_requirements = list(missing_mandatory)
     
     req_exp = jd_info.get("experience_years", 0)
@@ -400,22 +422,24 @@ def predict(resume: str, job_description: str) -> dict:
             f"{EDUCATION_LABELS.get(req_edu, 'Unknown')} (candidate has {EDUCATION_LABELS.get(cand_edu, 'Unknown')})"
         )
     
-    # ---- Step 5: Assess experience and qualifications ----
+    # Step 5: written summaries for experience and education.
     experience_assessment = _assess_experience(resume_info, jd_info)
     qualification_assessment = _assess_qualification(resume_info, jd_info)
     
-    # ---- Step 6: Generate explanation ----
+    # Step 6: the explanation block.
     explanation = _generate_explanation(
         score, features, resume_info, jd_info, matched_skills, missing_mandatory
     )
     
-    # ---- Step 7: Add confidence notes ----
+    # Step 7: warn the user when the parser came up empty.
     if resume_info.get("education_level", 0) == 0:
         confidence_notes.append(
             "Education level could not be determined from resume. "
             "This may affect accuracy. Missing information ≠ mismatch."
         )
     
+    # NOTE: this only warns when the word "experience" is absent. A resume with an
+    # "Experience" section but only dates (2019-2023) gets 0 years and no warning.
     if resume_info.get("experience_years", 0) == 0 and "experience" not in resume.lower():
         confidence_notes.append(
             "Experience years could not be extracted from resume. "
@@ -428,7 +452,7 @@ def predict(resume: str, job_description: str) -> dict:
             "The candidate may have skills not in our taxonomy."
         )
     
-    # ---- Step 8: Build result dictionary ----
+    # Step 8: everything below is plain Python types, so json.dumps works on it.
     suitability = _get_suitability_label(score)
     
     result = {
@@ -447,36 +471,31 @@ def predict(resume: str, job_description: str) -> dict:
 
 
 def _rule_based_score(features: dict) -> float:
-    """
-    Rule-based fallback scoring when no ML model is available.
-    
-    Uses a weighted combination of extracted features to produce
-    a suitability score. This serves as both the baseline approach
-    and a fallback when the trained model is not found.
-    
-    Weights:
-        - Skill matching: 40%
-        - Experience: 25%
-        - Education: 15%
-        - Semantic similarity: 20%
+    """Hand-weighted score used when there's no model.
+
+    Skills 40%, experience 25%, education 15%, text similarity 20%. Roughly the
+    same weights the dataset generator uses, except that the generator's 20%
+    is domain match, not text similarity.
+
+    NOTE: a JD with no years gives experience_match_ratio = 0, so that 25% is lost
+    and the best possible score drops to 75. The generator gives full experience
+    credit in that case.
     """
     skill_score = features.get("mandatory_skill_match", 0) * 0.7 + \
                   features.get("skill_match_ratio", 0) * 0.3
     
     exp_ratio = features.get("experience_match_ratio", 0)
-    exp_score = min(exp_ratio, 1.0)  # Cap at 1.0, don't reward overqualification extra
+    exp_score = min(exp_ratio, 1.0)  # Extra years beyond the requirement earn nothing more.
     
     edu_score = 1.0 if features.get("education_match", 0) >= 1 else 0.3
     
-    # Combine TF-IDF and keyword overlap
     semantic_score = (
         features.get("tfidf_cosine_sim", 0) * 0.6 +
         features.get("keyword_overlap_ratio", 0) * 0.4
     )
-    # Normalize semantic score (usually 0-0.5 range for TF-IDF)
+    # TF-IDF similarity rarely goes above ~0.5 for a resume vs a JD, so double it.
     semantic_score = min(semantic_score * 2, 1.0)
-    
-    # Weighted combination
+
     raw_score = (
         skill_score * 40 +
         exp_score * 25 +
@@ -484,13 +503,10 @@ def _rule_based_score(features: dict) -> float:
         semantic_score * 20
     )
     
-    # Clip to 0-100
     return float(np.clip(raw_score, 0, 100))
 
 
-# ============================================================
-# Quick self-test
-# ============================================================
+# `python -m src.predict` runs one sample pair, as a quick smoke test.
 if __name__ == "__main__":
     sample_resume = """
     John Doe

@@ -1,7 +1,11 @@
-"""Machine learning models for candidate-job suitability regression and ranking.
+"""Trains the candidate models and picks the best one.
 
-Implements model training pipelines with feature scaling, hyperparameter optimization,
-cross-validation, model comparison, and fallback mechanisms for optional dependencies.
+Four regressors (Ridge baseline, Random Forest, XGBoost or sklearn's
+GradientBoosting if xgboost isn't installed, and SVR), each wrapped in a
+StandardScaler pipeline and tuned with a small random or grid search.
+
+NOTE: the README says the shipped model is HistGradientBoosting. Nothing in
+this file trains one.
 """
 
 from typing import Any, Dict, Optional, Tuple, Union
@@ -17,7 +21,8 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVR
 from sklearn.utils.multiclass import type_of_target
 
-# Optional XGBoost import with safe fallback to GradientBoostingRegressor
+# xgboost is optional (it's commented out in requirements.txt). Without it we
+# use sklearn's GradientBoostingRegressor instead.
 try:
     import xgboost as xgb
     _HAS_XGBOOST = True
@@ -26,7 +31,7 @@ except ImportError:
 
 
 def _compute_rmse(y_true: np.ndarray, y_pred: np.ndarray) -> float:
-    """Compute Root Mean Squared Error compatible with older and newer scikit-learn versions."""
+    """RMSE. Done by hand because `squared=False` was removed in newer sklearn."""
     return float(np.sqrt(mean_squared_error(y_true, y_pred)))
 
 
@@ -35,18 +40,21 @@ def train_baseline(
     y_train: Union[pd.Series, np.ndarray],
     baseline_type: str = "auto",
 ) -> Pipeline:
-    """Train baseline linear model with standard feature scaling.
+    """Fit the linear baseline: Ridge for scores, LogisticRegression for class labels.
 
-    Automatically selects Ridge regression for continuous suitability targets (0-100)
-    or LogisticRegression for discrete classification targets (0, 1, 2).
+    NOTE: in "auto" mode sklearn's type_of_target decides. It calls a float array
+    "multiclass" when every value happens to be a whole number (e.g. 72.0, 55.0).
+    If the dataset is ever regenerated with integer scores, the baseline silently
+    becomes a ~100-class classifier and the regression metrics stop meaning much.
+    Pass baseline_type="ridge" to be safe.
 
     Args:
         X_train: Feature matrix.
-        y_train: Target suitability scores or category labels.
-        baseline_type: 'auto', 'ridge', or 'logistic'. Defaults to 'auto'.
+        y_train: 0-100 scores or 0/1/2 labels.
+        baseline_type: "auto", "ridge" or "logistic".
 
     Returns:
-        Fitted scikit-learn Pipeline with StandardScaler and baseline model.
+        Fitted StandardScaler + model pipeline.
     """
     target_type = type_of_target(y_train)
 
@@ -58,7 +66,6 @@ def train_baseline(
             solver="lbfgs"
         )
     else:
-        # Default to Ridge linear regression for continuous suitability scoring
         model = Ridge(alpha=1.0, random_state=42)
 
     pipeline = Pipeline([
@@ -78,20 +85,21 @@ def train_random_forest(
     n_iter: int = 8,
     random_state: int = 42,
 ) -> Pipeline:
-    """Train Random Forest Regressor with optional randomized hyperparameter search.
+    """Fit a Random Forest, optionally tuned with RandomizedSearchCV.
 
-    Tunes tree depth, split criteria, and number of estimators to optimize fit.
+    The scaler in front does nothing for a tree model. It's there so every
+    model has the same pipeline shape.
 
     Args:
-        X_train: Training feature matrix.
-        y_train: Training target scores.
-        tune_hyperparameters: Whether to run RandomizedSearchCV tuning.
-        cv: Number of cross-validation folds for hyperparameter tuning.
-        n_iter: Number of parameter combinations to sample.
-        random_state: Seed for reproducibility.
+        X_train: Training features.
+        y_train: Training scores.
+        tune_hyperparameters: Run the random search (8 samples x 3 folds by default).
+        cv: Folds for the search.
+        n_iter: Parameter combinations to try.
+        random_state: Seed.
 
     Returns:
-        Fitted scikit-learn Pipeline containing StandardScaler and best RandomForestRegressor.
+        The best pipeline, refit on all of X_train.
     """
     base_pipeline = Pipeline([
         ("scaler", StandardScaler()),
@@ -133,18 +141,12 @@ def train_xgboost(
     n_iter: int = 8,
     random_state: int = 42,
 ) -> Pipeline:
-    """Train XGBoost Regressor (or GradientBoostingRegressor if xgboost is unavailable).
+    """Fit XGBoost, or sklearn's GradientBoostingRegressor when xgboost is missing.
 
-    Args:
-        X_train: Training feature matrix.
-        y_train: Training target scores.
-        tune_hyperparameters: Whether to run hyperparameter tuning.
-        cv: Number of cross-validation folds.
-        n_iter: Number of parameter combinations to sample.
-        random_state: Seed for reproducibility.
+    The two have slightly different search spaces (no colsample_bytree for sklearn).
 
     Returns:
-        Fitted scikit-learn Pipeline containing StandardScaler and gradient boosted regressor.
+        The best pipeline, refit on all of X_train.
     """
     if _HAS_XGBOOST:
         regressor = xgb.XGBRegressor(
@@ -161,7 +163,6 @@ def train_xgboost(
             "model__colsample_bytree": [0.7, 0.9, 1.0]
         }
     else:
-        # Fallback to scikit-learn GradientBoostingRegressor
         regressor = GradientBoostingRegressor(random_state=random_state)
         param_distributions = {
             "model__n_estimators": [50, 100, 150],
@@ -200,16 +201,13 @@ def train_svr(
     tune_hyperparameters: bool = True,
     cv: int = 3,
 ) -> Pipeline:
-    """Train Support Vector Regressor (SVR) with standardized features and grid search.
+    """Fit an SVR with a full grid search over C, epsilon and kernel.
 
-    Args:
-        X_train: Training feature matrix.
-        y_train: Training target scores.
-        tune_hyperparameters: Whether to run GridSearchCV tuning.
-        cv: Number of cross-validation folds.
+    Scaling matters here, unlike for the tree models. Note that epsilon is in
+    score units (0-100), so 0.05-0.2 is a very tight tube.
 
     Returns:
-        Fitted scikit-learn Pipeline containing StandardScaler and SVR.
+        The best pipeline, refit on all of X_train.
     """
     base_pipeline = Pipeline([
         ("scaler", StandardScaler()),
@@ -246,13 +244,13 @@ def compare_models(
     y_val: Union[pd.Series, np.ndarray],
     cv: int = 5,
 ) -> Dict[str, Dict[str, Any]]:
-    """Train all candidate models, evaluate on validation split, and perform cross-validation.
+    """Train the four models, score them on the validation set, and run k-fold CV.
 
-    Trains:
-    1. Baseline (Ridge / Logistic Regression)
-    2. Random Forest Regressor
-    3. XGBoost / Gradient Boosting Regressor
-    4. Support Vector Regressor (SVR)
+    NOTE: the CV numbers are optimistic. Each model's hyperparameters were already
+    tuned on this same X_train, so CV here doesn't see truly unseen data. Use the
+    validation metrics to compare models.
+    NOTE: this is slow. Every tuned model is refit cv x 2 more times (RMSE and R²
+    are separate cross_val_score calls).
 
     Args:
         X_train: Training features.
@@ -274,13 +272,12 @@ def compare_models(
     results: Dict[str, Dict[str, Any]] = {}
 
     for name, pipeline in trained_models.items():
-        # Validation set evaluation
         y_val_pred = pipeline.predict(X_val)
         val_mae = float(mean_absolute_error(y_val, y_val_pred))
         val_rmse = _compute_rmse(np.asarray(y_val), np.asarray(y_val_pred))
         val_r2 = float(r2_score(y_val, y_val_pred))
 
-        # K-fold Cross-validation on training partition
+        # If CV fails for one model, record NaNs and keep going.
         try:
             cv_rmse_scores = np.sqrt(
                 -cross_val_score(
@@ -321,14 +318,14 @@ def get_best_model(
     comparison_results: Dict[str, Dict[str, Any]],
     metric: str = "r2",
 ) -> Tuple[str, Pipeline]:
-    """Identify the optimal model from comparative evaluation results.
+    """Pick the model with the best validation score.
 
     Args:
-        comparison_results: Results dictionary generated by `compare_models()`.
-        metric: Performance metric to select on ('r2', 'rmse', or 'mae'). Defaults to 'r2'.
+        comparison_results: Output of compare_models().
+        metric: "r2" (higher wins), or "rmse" / "mae" (lower wins).
 
     Returns:
-        Tuple of (best_model_name, best_model_pipeline).
+        (name, pipeline)
     """
     if not comparison_results:
         raise ValueError("comparison_results is empty.")

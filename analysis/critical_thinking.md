@@ -8,6 +8,19 @@
 
 A very high score is a warning sign, not a prize. Before trusting it, rule out imbalance, leakage, lucky splits and poor calibration.
 
+```mermaid
+flowchart TD
+    A["Model reports 98% accuracy"] --> B{"Beats a dummy baseline?"}
+    B -- No --> X["Class imbalance: model learned nothing"]
+    B -- Yes --> C{"Any data leakage?"}
+    C -- Yes --> Y["Fix the split and the pipeline, then retrain"]
+    C -- No --> D{"Stable across CV folds?"}
+    D -- No --> Z["Lucky split, high variance"]
+    D -- Yes --> E{"Calibrated and passes stress tests?"}
+    E -- No --> W["Overconfident or easy to game"]
+    E -- Yes --> OK["Score can be trusted"]
+```
+
 ### 1.1 Class imbalance (accuracy paradox)
 If 98% of candidates are "unsuitable", a dummy model that always predicts "unsuitable" is also 98% accurate:
 
@@ -49,6 +62,16 @@ $$\text{BS} = \frac{1}{N}\sum_{i=1}^{N}(f_i - y_i)^2$$
 
 ## Q2. How do you find the root cause of wrong predictions?
 
+```mermaid
+flowchart LR
+    A["Wrong predictions"] --> B["1. Bucket errors<br/>FP / FN / off by one"]
+    B --> C["2. SHAP attribution<br/>which feature pushed it"]
+    C --> D["3. Residual analysis<br/>bias by score and group"]
+    D --> E["4. Counterfactual test<br/>change one input"]
+    E --> F["5. Parser audit<br/>read the raw text"]
+    F --> G["Root cause found"]
+```
+
 ### 2.1 Bucket the errors
 Split errors into false positives, false negatives, and "off by one band" cases. Tag each with a likely cause:
 - skill mismatch
@@ -80,6 +103,19 @@ Read the raw extracted text. Look for merged words, lost table columns, and nega
 ---
 
 ## Q3. How do you improve the model without new data?
+
+```mermaid
+flowchart TD
+    A["Existing 2,500 rows"] --> B["Better features<br/>coverage, exp ratio, degree scale"]
+    A --> C["Skill knowledge<br/>aliases, implications"]
+    A --> D["Augmentation<br/>shuffle, synonyms, dropout"]
+    B --> E["Base models<br/>RF, GBM, Ridge"]
+    C --> E
+    D --> E
+    E --> F["Out-of-fold predictions"]
+    F --> G["Meta-model (stacking)"]
+    G --> H["Tuned with Optuna"]
+```
 
 ### 3.1 Better features
 Directional skill coverage instead of symmetric Jaccard:
@@ -120,6 +156,20 @@ Use Bayesian search (Optuna) over `max_depth`, `min_samples_leaf`, `learning_rat
 
 New tools appear every month, so the system needs a fallback ladder, from most to least certain:
 
+```mermaid
+flowchart TD
+    A["Unseen term in resume or JD"] --> B{"In dictionary or alias table?"}
+    B -- Yes --> H["Match, high confidence"]
+    B -- No --> C{"Fuzzy similarity >= 0.90?"}
+    C -- Yes --> M["Match, moderate confidence"]
+    C -- No --> D{"Char n-gram or embedding close?"}
+    D -- Yes --> I["Match, inferred confidence"]
+    D -- No --> E["Fallback: experience + education only"]
+    E --> R["Flag for recruiter review"]
+    I --> L["Log term for skill list update"]
+    E --> L
+```
+
 1. **Dictionary and alias match.** Highest confidence.
 2. **Fuzzy match.** Levenshtein-based similarity:
 
@@ -144,6 +194,22 @@ If $U > 0.4$, tell the recruiter to review manually. Log unknown terms, cluster 
 ## Q5. How do you monitor the model after deployment?
 
 A model rarely crashes. It slowly gets worse without anyone noticing, so watch the inputs, the outputs and recruiter behaviour.
+
+```mermaid
+flowchart LR
+    A["Live resumes and JDs"] --> B["Model"]
+    B --> C["Scores and labels"]
+    A -.-> D["Input drift<br/>KS test, PSI"]
+    C -.-> E["Output drift<br/>class share, histogram"]
+    C --> F["Recruiter decisions"]
+    F -.-> G["Override rate"]
+    C -.-> H["Fairness<br/>four-fifths rule"]
+    D --> K{"Alert?"}
+    E --> K
+    G --> K
+    H --> K
+    K -- Yes --> L["Investigate, retrain or roll back"]
+```
 
 ### 5.1 Data drift
 - **KS test** for numeric features (experience, similarity scores):
@@ -184,6 +250,13 @@ Below 0.8, raise an alert and pause automated filtering.
 ---
 
 ## Q6. What are the three biggest limitations, and how would you fix them?
+
+```mermaid
+flowchart LR
+    L1["Synthetic data"] --> F1["Add noise + golden test set"]
+    L2["Keyword matching"] --> F2["Cross-encoder + skill weighting"]
+    L3["Fixed skill list"] --> F3["NER + ESCO / O*NET sync"]
+```
 
 ### 1. Synthetic training data
 The 2,500 rows come from templates, so they are cleaner than real resumes. Test results (MAE about 5.6, $R^2$ about 0.95) are probably higher than real-world performance, because the model learns the generator's own rules.

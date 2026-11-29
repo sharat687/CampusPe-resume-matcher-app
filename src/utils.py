@@ -6,6 +6,7 @@ is plain regex and dictionaries, with no ML.
 """
 
 import re
+from functools import lru_cache
 from typing import Dict, List, Optional, Set, Tuple
 
 
@@ -42,10 +43,12 @@ def clean_text(text: Optional[str]) -> str:
 
 
 def get_skill_database() -> Dict[str, List[str]]:
-    """Return the hand-written skill list, grouped into 10 categories.
+    """Return the hand-written skill list, grouped by category.
 
-    Categories: programming, data_science, web, cloud, soft_skills, marketing,
-    finance, healthcare, design, databases. Each has roughly 20-30 lowercase names.
+    The first ten (programming, data_science, web, cloud, soft_skills, marketing,
+    finance, healthcare, design, databases) have 20-30 names each. The last five
+    add the product, sales, HR and other skills that the dataset uses.
+    Names are lowercase and written the way clean_text() leaves them (no "&").
 
     Aliases like "js", "reactjs" or "k8s" are handled by SKILL_SYNONYMS below.
 
@@ -128,47 +131,258 @@ def get_skill_database() -> Dict[str, List[str]]:
             "mariadb", "couchdb", "firestore", "ms sql server",
             "database administration", "data warehousing", "etl", "data modeling",
             "query optimization"
-        ]
+        ],
+        "engineering_practices": [
+            "git", "system design", "infrastructure as code", "site reliability engineering",
+            "cloud networking", "feature engineering"
+        ],
+        "product": [
+            "product strategy", "roadmap planning", "agile/scrum", "user stories",
+            "product analytics", "stakeholder management", "jira", "go-to-market",
+            "customer interviews", "ux research", "user testing", "information architecture",
+            "mobile app design"
+        ],
+        "sales": [
+            "b2b sales", "cold calling", "pipeline management", "client relationship management",
+            "contract negotiation", "solution selling", "deal closing", "sales prospecting",
+            "content strategy", "marketing automation", "meta ads", "campaign optimization"
+        ],
+        "hr": [
+            "talent acquisition", "technical recruiting", "employee relations",
+            "employee onboarding", "performance management", "hris", "workday",
+            "compensation and benefits", "labor law compliance", "hr analytics",
+            "candidate sourcing"
+        ],
+        "finance_health_extra": [
+            "cash flow analysis", "gaap", "healthcare informatics", "patient data management",
+            "good clinical practice", "epic systems", "biostatistics"
+        ],
     }
     return skills
 
 
 # Alias -> name used in get_skill_database(). Keys are matched as whole words in
-# cleaned (lowercase) text. Short ambiguous aliases ("cv", "tf", "ts") are left
-# out on purpose because they mean other things too.
+# cleaned (lowercase) text. When an alias is found, the canonical name is added,
+# and if the alias is itself in the skill list it's dropped, so "EHR" and
+# "Electronic Health Records" end up as the same single skill. Short ambiguous
+# aliases ("cv", "tf", "ts", "epic") are left out because they mean other things.
 SKILL_SYNONYMS: Dict[str, str] = {
-    "ml": "machine learning",
-    "dl": "deep learning",
-    "deep neural nets": "deep learning",
-    "torch": "pytorch",
-    "sklearn": "scikit-learn",
-    "spark": "apache spark",
-    "pyspark": "apache spark",
-    "k8s": "kubernetes",
+    # programming / web
     "js": "javascript",
     "es6": "javascript",
     "reactjs": "react",
+    "react.js": "react",
+    "vue.js": "vue",
+    "angularjs": "angular",
     "nodejs": "node.js",
+    "node ecosystem": "node.js",
+    "golang": "go",
+    "rstudio": "r",
+    "html5": "html",
+    "css3": "css",
+    "responsive web design": "responsive design",
+    "spring framework": "spring boot",
+    "java spring": "spring boot",
+    "rest apis": "rest api",
+    "restful apis": "rest api",
+    "restful web services": "rest api",
+    "microservice architecture": "microservices",
+    "distributed systems": "microservices",
+    # data
+    "ml": "machine learning",
+    "statistical learning": "machine learning",
+    "dl": "deep learning",
+    "deep neural nets": "deep learning",
+    "neural networks": "deep learning",
+    "natural language processing": "nlp",
+    "text mining": "nlp",
+    "image processing": "computer vision",
+    "hypothesis testing": "statistics",
+    "distributed analytics": "big data",
+    "matplotlib": "data visualization",
+    "seaborn": "data visualization",
+    "torch": "pytorch",
+    "tf 2.x": "tensorflow",
+    "sklearn": "scikit-learn",
+    "spark": "apache spark",
+    "pyspark": "apache spark",
+    "data preprocessing": "feature engineering",
+    "feature selection": "feature engineering",
+    "rdbms": "sql",
+    "relational data querying": "sql",
     "postgres": "postgresql",
     "psql": "postgresql",
     "mongo": "mongodb",
-    "rdbms": "sql",
-    "rest apis": "rest api",
-    "restful web services": "restful apis",
-    "microservice architecture": "microservices",
-    "golang": "go",
+    # cloud / devops
+    "k8s": "kubernetes",
     "amazon web services": "aws",
+    "google cloud": "gcp",
+    "ubuntu": "linux",
+    "rhel": "linux",
+    "containerization": "docker",
     "continuous integration": "ci/cd",
     "continuous delivery": "ci/cd",
+    "github actions": "ci/cd",
+    "version control": "git",
+    "github/gitlab": "git",
+    "gitops": "git",
+    "high-level architecture": "system design",
+    "distributed architecture": "system design",
+    "iac": "infrastructure as code",
+    "cloud automation": "infrastructure as code",
+    "sre": "site reliability engineering",
+    "slo/sla management": "site reliability engineering",
+    "incident response": "site reliability engineering",
+    "tcp/ip": "cloud networking",
+    "vpc architecture": "cloud networking",
+    # product / design
+    "scrum": "agile/scrum",
+    "sprint planning": "agile/scrum",
+    "strategic roadmapping": "product strategy",
+    "product vision": "product strategy",
+    "feature prioritization": "roadmap planning",
+    "milestone tracking": "roadmap planning",
+    "user story mapping": "user stories",
+    "prds": "user stories",
+    "requirements definition": "user stories",
+    "funnel analysis": "product analytics",
+    "cohort retention": "product analytics",
+    "executive communication": "stakeholder management",
+    "cross-functional alignment": "stakeholder management",
+    "atlassian": "jira",
+    "gtm": "go-to-market",
+    "product launch execution": "go-to-market",
+    "user feedback synthesis": "customer interviews",
+    "voice of customer": "customer interviews",
+    "competitive intelligence": "market research",
+    "user discovery": "market research",
+    "hypothesis-driven testing": "a/b testing",
+    "user research": "ux research",
+    "user experience research": "ux research",
+    "qualitative user interviews": "ux research",
+    "usability testing": "user testing",
+    "moderated usability studies": "user testing",
+    "ia navigation flows": "information architecture",
+    "mobile-first design": "mobile app design",
+    "user interface design": "ui design",
+    "user experience design": "ux design",
+    "component libraries": "design systems",
+    "atomic design": "design systems",
+    "micro-interactions": "interaction design",
+    "motion design": "interaction design",
+    "clickable prototypes": "prototyping",
+    "wireframes": "wireframing",
+    "mockup creation": "wireframing",
+    # marketing / sales
     "google adwords": "google ads",
     "ga4": "google analytics",
+    "web traffic analytics": "google analytics",
     "search engine optimization": "seo",
     "search engine marketing": "sem",
     "ppc": "sem",
     "smm": "social media marketing",
-    "user interface design": "ui design",
-    "user experience design": "ux design",
+    "social media strategy": "social media marketing",
+    "email automation": "email marketing",
+    "persuasive ad copy": "copywriting",
+    "brand storytelling": "copywriting",
+    "lead nurturing": "crm",
+    "customer lifecycle tracking": "crm",
+    "content marketing": "content strategy",
+    "editorial management": "content strategy",
+    "lifecycle marketing": "marketing automation",
+    "drip campaigns": "marketing automation",
+    "facebook instagram ads": "meta ads",
+    "facebook ads": "meta ads",
+    "instagram ads": "meta ads",
+    "paid social advertising": "meta ads",
+    "roi tracking": "campaign optimization",
+    "corporate sales": "b2b sales",
+    "cold outreach": "cold calling",
+    "direct calling campaigns": "cold calling",
+    "sales pipeline tracking": "pipeline management",
+    "deal velocity": "pipeline management",
+    "key account management": "client relationship management",
+    "customer success": "client relationship management",
+    "deal terms negotiation": "contract negotiation",
+    "commercial closing": "contract negotiation",
+    "consultative selling": "solution selling",
+    "value-based selling": "solution selling",
+    "quota attainment": "deal closing",
+    "revenue closing": "deal closing",
+    "account mapping": "sales prospecting",
+    "territory planning": "sales prospecting",
+    "outbound lead gen": "lead generation",
+    "prospect qualification": "lead generation",
+    "sfdc": "salesforce",
+    # finance
+    "working capital optimization": "cash flow analysis",
+    "treasury management": "cash flow analysis",
+    "three-statement modeling": "financial modeling",
+    "dcf": "financial modeling",
+    "comparable company analysis": "valuation",
+    "vlookup": "excel",
+    "pivot tables": "excel",
+    "financial statement preparation": "financial reporting",
+    "statutory reporting": "financial reporting",
+    "fp a": "forecasting",
+    "general ledger": "accounting",
+    "capital allocation": "corporate finance",
+    "credit risk analysis": "risk management",
+    "financial risk mitigation": "risk management",
+    "expense management": "budgeting",
+    "variance reporting": "variance analysis",
+    # hr
+    "full-cycle recruitment": "talent acquisition",
+    "staffing strategies": "talent acquisition",
+    "engineering recruiting": "technical recruiting",
+    "tech talent sourcing": "technical recruiting",
+    "workplace culture": "employee relations",
+    "new hire orientation": "employee onboarding",
+    "induction programs": "employee onboarding",
+    "appraisal cycles": "performance management",
+    "okr kpi setting": "performance management",
+    "human resources information systems": "hris",
+    "hr database management": "hris",
+    "compensation benefits": "compensation and benefits",
+    "total rewards": "compensation and benefits",
+    "salary benchmarking": "compensation and benefits",
+    "employment regulations": "labor law compliance",
+    "eeo/flsa": "labor law compliance",
+    "people analytics": "hr analytics",
+    "turnover metrics": "hr analytics",
+    "linkedin recruiter": "candidate sourcing",
+    "passive candidate outreach": "candidate sourcing",
+    # healthcare
+    "ehr": "electronic health records",
+    "emr": "electronic health records",
+    "health informatics": "healthcare informatics",
+    "health information tech": "healthcare informatics",
+    "confidential patient records": "patient data management",
+    "clinical data entry": "patient data management",
+    "gcp guidelines": "good clinical practice",
+    "ich-gcp": "good clinical practice",
+    "epic ehr": "epic systems",
+    "epic software": "epic systems",
+    "clinical statistical analysis": "biostatistics",
+    "epidemiological data analysis": "biostatistics",
+    "clinical study protocols": "clinical research",
+    "hipaa": "hipaa compliance",
+    "clinical terminology": "medical terminology",
+    "clinical trial coordination": "clinical trials",
+    "phase i-iv trials": "clinical trials",
 }
+
+
+@lru_cache(maxsize=4096)
+def _whole_word(phrase: str) -> "re.Pattern[str]":
+    """Compiled whole-word pattern for a skill or alias, built once and reused.
+
+    There are more skills and aliases than Python's own regex cache holds (512),
+    so without this every pattern gets recompiled on every call.
+    Lookarounds instead of \\b, because \\b breaks on names that end in a
+    symbol, like "c++" or "c#".
+    """
+    return re.compile(rf"(?<![a-zA-Z0-9]){re.escape(phrase)}(?![a-zA-Z0-9])")
 
 
 def extract_skills_from_text(
@@ -230,20 +444,18 @@ def extract_skills_from_text(
                 )
             if re.search(context_pattern, normalized_text):
                 extracted_skills.add(skill)
-        else:
-            escaped_skill = re.escape(skill)
-            # Lookarounds instead of \b, because \b breaks on skills that end in
-            # a symbol, like "c++" or "c#".
-            pattern = rf"(?<![a-zA-Z0-9]){escaped_skill}(?![a-zA-Z0-9])"
-            if re.search(pattern, normalized_text):
-                extracted_skills.add(skill)
+        elif _whole_word(skill).search(normalized_text):
+            extracted_skills.add(skill)
 
-    # Map aliases ("k8s", "reactjs", "postgres") to the names in the skill list.
-    # Only for skills that are in the list being used, so a custom list still works.
+    # Map aliases ("k8s", "reactjs", "ehr") to one name each. Only for canonical
+    # names in the list being used, so a custom skill list still works.
     for alias, canonical in SKILL_SYNONYMS.items():
-        if canonical in all_skills and canonical not in extracted_skills:
-            if re.search(rf"(?<![a-zA-Z0-9]){re.escape(alias)}(?![a-zA-Z0-9])", normalized_text):
-                extracted_skills.add(canonical)
+        if canonical not in all_skills:
+            continue
+        if alias in extracted_skills or _whole_word(alias).search(normalized_text):
+            extracted_skills.add(canonical)
+            # Drop the alias if it's a skill of its own, so one skill isn't counted twice.
+            extracted_skills.discard(alias)
 
     return sorted(list(extracted_skills))
 
@@ -260,9 +472,11 @@ def parse_experience_years(text: str) -> float:
     Understands "5 years", "5+ yrs", "2-3 years", "2 to 3 years", "at least 4 years",
     "3.5 years of experience", "experience: 5 years". For a range we take the
     upper bound, and if there are several mentions we return the largest.
+    "2 years ago", "25 years old" and "aged 25 years" are ignored.
 
-    NOTE: this doesn't read job dates ("2019 - 2023"), so a resume with dates only
-    returns 0. It also counts any "N years" phrase ("aged 25 years", "2 years ago").
+    NOTE: job dates ("2019 - 2023") aren't read, so a resume with only dates
+    returns 0. Summing dates was tried, but it ties the result to today's date and
+    disagrees with the dataset, which counts internships as 0 years.
 
     Args:
         text: A resume or JD.
@@ -276,36 +490,40 @@ def parse_experience_years(text: str) -> float:
     text_lower = text.lower()
     detected_years: List[float] = []
 
+    def plausible(value: float) -> bool:
+        # Calendar years ("2015 - 2024 years") and junk fall outside this.
+        return 0.5 <= value <= 40.0
+
     # Ranges: "2-3 years", "3 to 5 yrs", "4 - 6+ years".
-    # NOTE: unlike the two patterns below, there's no 0.5-40 sanity check here,
-    # so "2015 - 2024 years" comes back as 2024 years.
     range_pattern = re.compile(
         r"(\d+(?:\.\d+)?)\s*(?:-|to|\–|\—)\s*(\d+(?:\.\d+)?)\s*(?:\+)?\s*(?:years?|yrs?)",
         re.IGNORECASE,
     )
     for match in range_pattern.finditer(text_lower):
         try:
-            val1 = float(match.group(1))
-            val2 = float(match.group(2))
-            detected_years.append(max(val1, val2))
+            upper = max(float(match.group(1)), float(match.group(2)))
         except (ValueError, IndexError):
             continue
+        if plausible(upper):
+            detected_years.append(upper)
 
     # Single numbers: "5+ years", "3 years of experience", "over 4 yrs".
     # The leading words are optional, so they only document what we expect to see.
     single_pattern = re.compile(
         r"(?:at least|minimum|min|over|more than|\+)?\s*(\d+(?:\.\d+)?)\s*(?:\+)?\s*"
-        r"(?:years?|yrs?)(?:\s+(?:of\s+)?experience)?",
+        r"(?:years?|yrs?)\b(?!\s+(?:ago|old)\b)(?:\s+(?:of\s+)?experience)?",
         re.IGNORECASE,
     )
     for match in single_pattern.finditer(text_lower):
+        before = text_lower[max(0, match.start(1) - 10):match.start(1)]
+        if re.search(r"\b(?:aged|age of|age)\s*$", before):
+            continue
         try:
             val = float(match.group(1))
-            # Skip numbers that are really calendar years ("2024 years") or junk.
-            if 0.5 <= val <= 40.0:
-                detected_years.append(val)
         except (ValueError, IndexError):
             continue
+        if plausible(val):
+            detected_years.append(val)
 
     # "experience: 5 years", "experience of 3 years". The unit is optional here,
     # so "Experience: 5" also counts.
@@ -316,10 +534,10 @@ def parse_experience_years(text: str) -> float:
     for match in prefix_pattern.finditer(text_lower):
         try:
             val = float(match.group(1))
-            if 0.5 <= val <= 40.0:
-                detected_years.append(val)
         except (ValueError, IndexError):
             continue
+        if plausible(val):
+            detected_years.append(val)
 
     if detected_years:
         return float(max(detected_years))
@@ -459,9 +677,9 @@ def parse_education_level(text: str) -> int:
 def extract_certifications(text: str) -> List[str]:
     """Look for well-known certifications (AWS, Azure, PMP, CISSP, CPA, Six Sigma...).
 
-    NOTE: patterns ending in "+" followed by \\b (Security+, Network+, A+) can't
-    match before a space or end of text, because there's no word boundary between
-    "+" and a space. Short acronyms like CSM, CMA and PSM also match tool names.
+    Names ending in "+" (Security+, Network+, A+) use (?!\\w) instead of \\b,
+    because there's no word boundary between "+" and a following space.
+    NOTE: short acronyms like CSM, CMA and PSM can also match tool names.
 
     Args:
         text: A resume or JD.
@@ -498,9 +716,9 @@ def extract_certifications(text: str) -> List[str]:
         (r"\bceh\b|\bcertified\s+ethical\s+hacker\b", "CEH"),
         (r"\bcisa\b|\bcertified\s+information\s+systems\s+auditor\b", "CISA"),
         (r"\bcism\b|\bcertified\s+information\s+security\s+manager\b", "CISM"),
-        (r"\bcomptia\s+security\+\b|\bsecurity\+\b", "CompTIA Security+"),
-        (r"\bcomptia\s+network\+\b|\bnetwork\+\b", "CompTIA Network+"),
-        (r"\bcomptia\s+a\+\b|\ba\+\s+certified\b", "CompTIA A+"),
+        (r"\bcomptia\s+security\+(?!\w)|\bsecurity\+(?!\w)", "CompTIA Security+"),
+        (r"\bcomptia\s+network\+(?!\w)|\bnetwork\+(?!\w)", "CompTIA Network+"),
+        (r"\bcomptia\s+a\+(?!\w)|\ba\+\s+certified\b", "CompTIA A+"),
         (r"\bccna\b|\bcisco\s+certified\s+network\s+associate\b", "CCNA"),
         (r"\bccnp\b|\bcisco\s+certified\s+network\s+professional\b", "CCNP"),
 
@@ -528,7 +746,6 @@ def compute_domain_keywords() -> Dict[str, Set[str]]:
     Used for the domain_keyword_match feature: what share of the JD's domain
     words also show up in the resume. Some words ("compliance", "retention")
     sit in more than one domain, which is fine because only the words are compared.
-    NOTE: Sales and HR are dataset categories but have no keyword set here.
 
     Returns:
         {domain: {keyword, ...}}, all lowercase.
@@ -576,6 +793,16 @@ def compute_domain_keywords() -> Dict[str, Set[str]]:
             "electronic health records", "hipaa", "pathology", "vitals", "inpatient",
             "outpatient", "healthcare administration", "medical coding", "triage",
             "compliance", "pharmacology", "interventions"
+        },
+        "sales": {
+            "quota", "pipeline", "prospecting", "territory", "account executive",
+            "cold call", "upsell", "cross-sell", "churn", "deal", "closing", "b2b",
+            "saas", "revenue", "negotiation", "lead qualification", "sales cycle"
+        },
+        "human_resources": {
+            "recruitment", "recruiting", "talent", "onboarding", "payroll", "benefits",
+            "compensation", "employee engagement", "retention", "performance review",
+            "workforce", "hiring", "headcount", "succession planning", "employee relations"
         },
         "ui_ux_design": {
             "user interface", "user experience", "wireframe", "prototype", "mockup",

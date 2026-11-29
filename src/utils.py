@@ -461,8 +461,9 @@ def extract_skills_from_text(
 
 
 def _is_list_item(skill: str, raw_lower: str) -> bool:
-    """True if `skill` sits between list separators, e.g. ", go," or "skills: c,"."""
-    pattern = rf"(?:^|[,;|•·(:])[ \t]*{re.escape(skill)}[ \t]*(?=[,;|•·)\n.]|$)"
+    """True if `skill` sits between list separators, e.g. ", go,", "skills: c," or "- go,"."""
+    # A bullet ("- ", "* ") at the start of a line counts as a separator too.
+    pattern = rf"(?:^[ \t]*(?:[-*][ \t]+)?|[,;|•·(:])[ \t]*{re.escape(skill)}[ \t]*(?=[,;|•·)\n.]|$)"
     return re.search(pattern, raw_lower, re.MULTILINE) is not None
 
 

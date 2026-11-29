@@ -1,7 +1,8 @@
-"""Evaluation, visualization, and diagnostic error analysis for suitability models.
+"""Metrics, plots and error analysis for the trained models.
 
-Computes regression metrics (MAE, RMSE, R²), discrete suitability classification metrics,
-generates publication-ready diagnostic plots, and performs automated root-cause error analysis.
+Regression metrics (MAE, RMSE, R²), 3-class accuracy after bucketing the
+scores, five PNG plots, and a rule-of-thumb guess at why the worst
+predictions went wrong.
 """
 
 import os
@@ -33,32 +34,25 @@ CLASS_NAMES = ["Unsuitable", "Partially Suitable", "Suitable"]
 
 
 def _determine_thresholds(y_values: np.ndarray) -> Tuple[float, float]:
-    """Auto-detect appropriate binning thresholds based on target score distribution.
+    """Pick bucket cut-offs depending on whether scores are 0-1 or 0-100.
 
-    Args:
-        y_values: Array of target suitability scores.
+    NOTE: 40/70 is not what the rest of the project uses. predict.py and the
+    dataset generator both use 30/60, so the "3-class accuracy" in train.py's
+    report measures different buckets from the labels users see.
+    NOTE: the 0-1 check looks at the max of whatever array it's given, so a test
+    batch where every score happens to be <= 1.5 gets the wrong scale.
 
     Returns:
-        Tuple of (unsuitable_upper_bound, suitable_lower_bound).
+        (unsuitable_below, suitable_from)
     """
     max_val = float(np.nanmax(y_values)) if len(y_values) > 0 else 100.0
     if max_val <= 1.5:
-        # Normalized 0.0 - 1.0 scale
-        return 0.40, 0.70
-    # Standard 0 - 100 scale
-    return 40.0, 70.0
+        return 0.40, 0.70  # scores look like 0-1
+    return 40.0, 70.0      # scores look like 0-100
 
 
 def score_to_category(score: float, thresholds: Tuple[float, float]) -> str:
-    """Bin continuous suitability score into categorical suitability tier.
-
-    Args:
-        score: Continuous suitability score.
-        thresholds: Tuple of (unsuitable_max, suitable_min).
-
-    Returns:
-        Category string: 'Unsuitable', 'Partially Suitable', or 'Suitable'.
-    """
+    """Turn a score into one of the three labels. NaN counts as Unsuitable."""
     if np.isnan(score):
         return "Unsuitable"
 
@@ -76,21 +70,14 @@ def classification_report_custom(
     y_pred_scores: Union[List[float], np.ndarray, pd.Series],
     thresholds: Optional[Tuple[float, float]] = None,
 ) -> Dict[str, Any]:
-    """Convert continuous suitability scores into discrete classes and compute metrics.
+    """Bucket true and predicted scores into labels, then compute classification metrics.
 
-    Binned categories:
-    - Unsuitable: score < threshold_unsuitable (e.g. < 40)
-    - Partially Suitable: threshold_unsuitable <= score < threshold_suitable (e.g. 40 - 70)
-    - Suitable: score >= threshold_suitable (e.g. >= 70)
-
-    Args:
-        y_true_scores: Actual target suitability scores.
-        y_pred_scores: Predicted suitability scores.
-        thresholds: Optional custom thresholds (unsuitable_max, suitable_min).
+    Pass thresholds=(30.0, 60.0) to match the labels the app shows. The default
+    comes from _determine_thresholds (40/70).
 
     Returns:
-        Dictionary containing accuracy, macro/weighted precision, recall, F1,
-        per-class reports, confusion matrix, and discrete labels.
+        Accuracy, macro precision/recall/F1, per-class numbers, the confusion
+        matrix and the bucketed labels.
     """
     y_true_arr = np.asarray(y_true_scores, dtype=float)
     y_pred_arr = np.asarray(y_pred_scores, dtype=float)
@@ -139,19 +126,15 @@ def evaluate_model(
     y_test: Union[pd.Series, np.ndarray],
     model_name: str = "Model",
 ) -> Dict[str, Any]:
-    """Perform comprehensive multi-metric evaluation of a trained model.
+    """Run the model on a test set and collect regression and 3-class metrics.
 
-    Computes continuous regression metrics (MAE, RMSE, R²) and discrete
-    suitability tier classification metrics via score binning.
-
-    Args:
-        model: Trained scikit-learn model or Pipeline.
-        X_test: Test feature matrix.
-        y_test: Actual test target scores.
-        model_name: Identifier name for reporting.
+    Pass X_test as a DataFrame if you want the feature importance plot:
+    feature names are only recorded from DataFrame columns. train.py passes
+    `.values`, which is why its importance plot always comes out empty.
 
     Returns:
-        Structured evaluation metrics dictionary including raw predictions.
+        Metrics plus y_true / y_pred, the model and the feature names, which is
+        what plot_results() expects.
     """
     y_test_arr = np.asarray(y_test, dtype=float)
     y_pred = model.predict(X_test)
@@ -177,10 +160,9 @@ def evaluate_model(
 
 
 def _extract_feature_importances(model: Any, feature_names: Optional[List[str]]) -> Optional[pd.Series]:
-    """Extract feature importance or regression coefficients from model/pipeline."""
+    """Tree importances, or |coefficients| for linear models. None for SVR (rbf) etc."""
     estimator = model
     if isinstance(model, Pipeline):
-        # Retrieve final step
         estimator = model.steps[-1][1]
 
     importances = None
@@ -199,21 +181,17 @@ def plot_results(
     results_dict: Dict[str, Any],
     save_dir: str = "plots",
 ) -> Dict[str, str]:
-    """Generate and persist publication-quality diagnostic evaluation charts.
+    """Save five PNGs for one model's results and return their paths.
 
-    Generates:
-    1. confusion_matrix.png: Normalized heatmap of suitability tier classifications
-    2. actual_vs_predicted.png: Scatter plot with ideal parity line and metric annotations
-    3. residual_plot.png: Residuals vs fitted values with zero-error reference
-    4. feature_importance.png: Top predictive features ranked by importance
-    5. roc_curves.png: Multi-class One-vs-Rest ROC curves with AUC annotations
+    confusion_matrix.png (row-normalised), actual_vs_predicted.png,
+    residual_plot.png, feature_importance.png and roc_curves.png.
 
     Args:
-        results_dict: Evaluation metrics dictionary from `evaluate_model()`.
-        save_dir: Destination folder path for plot images.
+        results_dict: Output of evaluate_model().
+        save_dir: Folder to write into (created if needed).
 
     Returns:
-        Dictionary mapping plot identifiers to their absolute file paths.
+        {plot_name: absolute_path}
     """
     os.makedirs(save_dir, exist_ok=True)
     saved_plots: Dict[str, str] = {}
@@ -227,7 +205,7 @@ def plot_results(
 
     sns.set_theme(style="whitegrid", font_scale=1.1)
 
-    # 1. Confusion Matrix Heatmap
+    # 1. Confusion matrix. Each cell shows the count and the share of its true-label row.
     fig, ax = plt.subplots(figsize=(7, 6))
     cm_norm = cm.astype("float") / cm.sum(axis=1)[:, np.newaxis]
     cm_norm = np.nan_to_num(cm_norm)
@@ -255,7 +233,7 @@ def plot_results(
     plt.close(fig)
     saved_plots["confusion_matrix"] = cm_path
 
-    # 2. Actual vs. Predicted Scatter
+    # 2. Actual vs predicted. Points on the dashed line are perfect predictions.
     fig, ax = plt.subplots(figsize=(8, 7))
     ax.scatter(y_true, y_pred, alpha=0.6, color="#2b5c8f", edgecolors="w", s=50, label="Predictions")
     min_val = min(float(np.min(y_true)), float(np.min(y_pred)))
@@ -284,7 +262,7 @@ def plot_results(
     plt.close(fig)
     saved_plots["actual_vs_predicted"] = avp_path
 
-    # 3. Residual Plot
+    # 3. Residuals. A funnel or curve here means the error depends on the score.
     fig, ax = plt.subplots(figsize=(8, 6))
     residuals = y_true - y_pred
     ax.scatter(y_pred, residuals, alpha=0.6, color="#d95f02", edgecolors="w", s=50)
@@ -298,7 +276,7 @@ def plot_results(
     plt.close(fig)
     saved_plots["residual_plot"] = res_path
 
-    # 4. Feature Importance Plot
+    # 4. Feature importance. Empty placeholder if we have no names or no importances.
     fig, ax = plt.subplots(figsize=(9, 7))
     model_obj = results_dict.get("model")
     feature_names = results_dict.get("feature_names")
@@ -323,26 +301,29 @@ def plot_results(
     plt.close(fig)
     saved_plots["feature_importance"] = fi_path
 
-    # 5. Multi-Class ROC Curves
+    # 5. One-vs-rest ROC curves.
+    # A regressor has no class probabilities, so we invent them from distance to
+    # the cut-offs. Treat these AUCs as a rough ranking check, not real calibration.
     fig, ax = plt.subplots(figsize=(8, 7))
     binned_true = classification["binned_true"]
 
-    # Transform predicted scores into pseudo-probabilities / rank scores for ROC analysis
+    # NOTE: norm_preds is computed and never used.
     min_p, max_p = float(np.min(y_pred)), float(np.max(y_pred))
     norm_preds = (y_pred - min_p) / (max_p - min_p + 1e-9)
 
-    # Approximate tier probabilities based on normalized prediction distances
+    # The 100.0 below assumes a 0-100 scale even when thresholds were picked for 0-1.
     prob_unsuitable = np.clip((thresholds[0] - y_pred) / (thresholds[0] + 1e-5), 0.0, 1.0)
     prob_suitable = np.clip((y_pred - thresholds[1]) / (100.0 - thresholds[1] + 1e-5), 0.0, 1.0)
     prob_partial = np.clip(1.0 - (prob_unsuitable + prob_suitable), 0.0, 1.0)
 
-    # Normalize across rows
+    # Make each row sum to 1.
     prob_matrix = np.column_stack([prob_unsuitable, prob_partial, prob_suitable])
     prob_matrix = prob_matrix / (prob_matrix.sum(axis=1, keepdims=True) + 1e-9)
 
     y_bin = label_binarize(binned_true, classes=CLASS_NAMES)
     if y_bin.shape[1] == 1:
-        # Binarize correctly if only 2 classes were present in test batch
+        # label_binarize returns one column only for a 2-class list. With our
+        # 3 fixed class names this never happens, so this branch is dead code.
         y_bin = np.hstack([1 - y_bin, y_bin])
 
     colors = ["#e41a1c", "#ff7f00", "#4daf4a"]
@@ -375,23 +356,22 @@ def error_analysis(
     test_data_df: Optional[pd.DataFrame] = None,
     n_cases: int = 5,
 ) -> Dict[str, Any]:
-    """Identify worst model predictions, analyze divergence root causes, and return actionable diagnostics.
+    """Look at the n worst predictions and guess why each one missed.
 
-    Analyzes error distributions across:
-    - Large experience mismatch (under/over experienced candidate)
-    - Critical skill gaps despite high general keyword similarity
-    - Educational credential misalignments
+    The guesses are simple if/else rules on skill match, experience gap and
+    education gap. They only run when X_test is a DataFrame, because they look
+    features up by name.
 
     Args:
-        model: Trained model pipeline.
-        X_test: Test features.
-        y_test: Actual target suitability scores.
-        test_data_df: Optional source DataFrame with original resumes and job texts.
-        n_cases: Number of top error instances to dissect.
+        model: Fitted pipeline.
+        X_test: Test features (a DataFrame, for the rules to fire).
+        y_test: True scores.
+        test_data_df: The original rows, in the same order as X_test, to attach text snippets.
+        n_cases: How many worst cases to report.
 
     Returns:
-        Structured error analysis dictionary containing worst cases, best cases,
-        aggregate statistics, and diagnostic explanations.
+        Summary error stats, the worst cases with their guesses, and the indices
+        of the best predictions.
     """
     y_true = np.asarray(y_test, dtype=float)
     y_pred = np.asarray(model.predict(X_test), dtype=float)
@@ -414,13 +394,12 @@ def error_analysis(
             "direction": "Over-predicted" if y_pred[idx] > y_true[idx] else "Under-predicted",
         }
 
-        # Analyze feature root causes
         hypotheses: List[str] = []
         if is_df:
             row = X_test.iloc[idx]
             case["features"] = row.to_dict()
 
-            # Rule 1: Skill Gap Mismatch
+            # Skills: few required skills but scored high, or many skills but scored low.
             skill_match = row.get("skill_match_ratio", 0.0)
             mandatory_match = row.get("mandatory_skill_match", 0.0)
             if mandatory_match < 0.3 and case["direction"] == "Over-predicted":
@@ -434,7 +413,7 @@ def error_analysis(
                     "but experienced severe penalty likely due to experience or education gap."
                 )
 
-            # Rule 2: Experience Gap
+            # Experience: well short but scored high, or well over but scored low.
             exp_gap = row.get("experience_gap", 0.0)
             if exp_gap < -2.0 and case["direction"] == "Over-predicted":
                 hypotheses.append(
@@ -447,7 +426,7 @@ def error_analysis(
                     "diminishing returns were penalised too aggressively."
                 )
 
-            # Rule 3: Education Level Diff
+            # Education: below the required level but scored high.
             edu_diff = row.get("education_level_diff", 0.0)
             if edu_diff < 0 and case["direction"] == "Over-predicted":
                 hypotheses.append(
@@ -459,7 +438,7 @@ def error_analysis(
 
         case["diagnostic_hypothesis"] = " | ".join(hypotheses)
 
-        # Attach original document snippet if test_data_df provided
+        # First 200 characters of each original column, for eyeballing.
         if test_data_df is not None and idx < len(test_data_df):
             raw_row = test_data_df.iloc[idx]
             case["metadata"] = {
@@ -488,16 +467,17 @@ def cross_validate_model(
     y: Union[pd.Series, np.ndarray],
     cv: int = 5,
 ) -> Dict[str, Any]:
-    """Execute rigorous K-Fold cross-validation and compute mean and variance for core metrics.
+    """Shuffled k-fold CV, reporting mean and std of MAE, RMSE and R².
 
-    Args:
-        model: Estimator pipeline to cross-validate.
-        X: Feature matrix.
-        y: Target scores.
-        cv: Number of cross-validation folds. Defaults to 5.
+    Each metric is a separate cross_val_score call, so the model is refit 3 x cv
+    times. sklearn's cross_validate with several scorers would do it in one pass.
+
+    NOTE: train.py calls this on the full X, test rows included, with a model
+    whose hyperparameters were tuned on the training split. Read the result as a
+    stability check, not as an unbiased score.
 
     Returns:
-        Dictionary containing mean and standard deviation for MAE, RMSE, and R².
+        *_mean / *_std for each metric, plus the per-fold values.
     """
     kfold = KFold(n_splits=cv, shuffle=True, random_state=42)
 

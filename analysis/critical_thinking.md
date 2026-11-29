@@ -2,89 +2,212 @@
 
 **Project:** Resume-Job Suitability Matcher (CampusPe AI/ML assessment)
 
-**How to read this:** each answer has a short *Plain English* line first, then the technical detail.
-
 ---
 
 ## Q1. How do you check that a model with 98% accuracy is reliable?
 
-**Plain English:** A very high score is a warning sign, not a prize. First find out if the model is really smart or just got lucky or cheated.
+A very high score is a warning sign, not a prize. Before trusting it, rule out imbalance, leakage, lucky splits and poor calibration.
 
-- **Class imbalance (accuracy paradox).** If 98% of candidates are "unsuitable", a dummy model that always says "unsuitable" is also 98% accurate. Compare against a DummyClassifier baseline.
-- **Better metrics.** Use balanced accuracy, macro F1, MCC and PR-AUC. They do not hide mistakes on the rare "suitable" class.
-- **Data leakage.** Check that the label is not hiding inside the features, and that TF-IDF and scalers are fitted on training data only (use a scikit-learn Pipeline). If one person or job appears in both train and test, split by group (GroupKFold).
-- **Cross-validation.** Run repeated stratified k-fold. If the score swings a lot between folds, the result is not stable.
-- **Out-of-domain test.** Test on job types the model never saw. A leaky model collapses here.
-- **Calibration.** Check that "90% sure" really means right about 90% of the time (reliability diagram, Brier score).
-- **Stress tests.** Paste keywords into an unrelated resume, send blank input, pair a senior with an internship. The score should react sensibly.
+### 1.1 Class imbalance (accuracy paradox)
+If 98% of candidates are "unsuitable", a dummy model that always predicts "unsuitable" is also 98% accurate:
+
+$$\text{Accuracy} = \frac{TP + TN}{TP + TN + FP + FN} = \frac{0 + 980}{0 + 980 + 0 + 20} = 98\%$$
+
+Here $TP = 0$, so the model finds no good candidates at all. Always compare against `DummyClassifier(strategy="most_frequent")`.
+
+### 1.2 Better metrics
+- **Balanced accuracy:** $\frac{1}{2}\left(\frac{TP}{TP+FN} + \frac{TN}{TN+FP}\right)$
+- **F1 score:** $F_1 = \frac{2 \cdot P \cdot R}{P + R}$, averaged per class (macro F1) so the rare class counts equally.
+- **MCC:** $\frac{TP \cdot TN - FP \cdot FN}{\sqrt{(TP+FP)(TP+FN)(TN+FP)(TN+FN)}}$, which stays near 0 for a dummy model.
+- **PR-AUC:** more honest than ROC-AUC when positives are rare.
+
+For this project (a regression score from 0 to 100), also report MAE, RMSE and $R^2$:
+
+$$\text{MAE} = \frac{1}{n}\sum_{i=1}^{n}|y_i - \hat{y}_i|, \qquad R^2 = 1 - \frac{\sum (y_i - \hat{y}_i)^2}{\sum (y_i - \bar{y})^2}$$
+
+### 1.3 Data leakage
+- **Target leakage:** the label, or the rule used to make it, hides inside a feature.
+- **Preprocessing leakage:** TF-IDF or scalers fitted on the full data before the split. Fit them on training data only, using a scikit-learn `Pipeline`.
+- **Duplicate leakage:** the same candidate or job template appears in train and test. Split by group with `GroupKFold`.
+
+### 1.4 Stable validation
+- Run repeated stratified k-fold (for example 5 folds, 5 repeats). A large spread between folds means the score is not stable.
+- Test on an **out-of-domain** set (job types never seen in training). A leaky model collapses here.
+
+### 1.5 Calibration
+A predicted "90% suitable" should be right about 90% of the time. Check with a reliability diagram and the Brier score:
+
+$$\text{BS} = \frac{1}{N}\sum_{i=1}^{N}(f_i - y_i)^2$$
+
+### 1.6 Stress tests
+- **Keyword stuffing:** paste "Python, Kubernetes, AWS" into an unrelated resume. The score should not jump.
+- **Empty input:** blank or one-word input should get a low score, not a crash.
+- **Seniority flip:** a senior engineer against an internship, and a student against a senior role.
+- **Section order:** moving the education section to the top should barely change the score.
 
 ---
 
 ## Q2. How do you find the root cause of wrong predictions?
 
-**Plain English:** Do not just count the errors. Sort them into groups, find out why the model got each one wrong, then check whether the text was even read correctly.
+### 2.1 Bucket the errors
+Split errors into false positives, false negatives, and "off by one band" cases. Tag each with a likely cause:
+- skill mismatch
+- experience gap
+- education or certification
+- wrong domain (right skill, unrelated context)
+- bad parsing
 
-1. **Bucket the errors.** Split them into false positives, false negatives and "off by one band". Tag each with a cause: skill mismatch, experience gap, education, wrong domain, or bad parsing.
-2. **Feature attribution.** Use SHAP (or feature importance) to see which feature pushed the score the wrong way. Example: a high TF-IDF similarity can outweigh a big experience gap.
-3. **Residual analysis.** Plot error against predicted score and against experience level. Look for patterns, such as under-predicting the top scores (regression to the mean).
-4. **Counterfactual test.** Change one thing (2 years to 4 years, "Postgres" to "PostgreSQL") and see if the answer flips. If it does, you found the cause.
-5. **Parser audit.** Read the raw extracted text. Look for merged words, lost table columns, or negation like "no AWS experience" being counted as a skill.
+### 2.2 Feature attribution (SHAP)
+SHAP splits one prediction into the contribution of each feature:
+
+$$f(x) = \phi_0 + \sum_{i=1}^{M}\phi_i(x)$$
+
+where $\phi_0$ is the average prediction and $\phi_i$ is the push from feature $i$. If `tfidf_similarity` has a large positive $\phi$ that outweighs a big experience gap, the model is acting like a keyword counter.
+
+### 2.3 Residual analysis
+Look at residuals $e_i = y_i - \hat{y}_i$:
+- Plot $e_i$ against $\hat{y}_i$ to find bias at the extremes (for example, under-predicting scores above 80).
+- Group residuals by experience band (0-2, 3-5, 6-10, 10+ years) to see whether one group is scored unfairly.
+
+### 2.4 Counterfactual test
+Change one input and see whether the result flips:
+- 2 years to 4 years flips the label, so the experience threshold is the cause.
+- "Postgres" to "PostgreSQL" flips the label, so the alias table is the cause.
+
+### 2.5 Parser audit
+Read the raw extracted text. Look for merged words, lost table columns, and negation such as "no AWS experience" being counted as a skill.
 
 ---
 
 ## Q3. How do you improve the model without new data?
 
-**Plain English:** Get more out of the data you already have: better inputs, smarter rules, and a stronger combination of models.
+### 3.1 Better features
+Directional skill coverage instead of symmetric Jaccard:
 
-- **Better features.** Split skills into mandatory and optional coverage, and add an experience ratio and deficit. Map degrees to an ordered scale (diploma < bachelor < master < PhD).
-- **Skill knowledge.** Add an alias table (k8s = kubernetes, postgres = postgresql) and simple implications (PyTorch implies deep learning).
-- **Character n-grams.** Add 3-5 character TF-IDF so typos and compound words still match.
-- **Augmentation.** Shuffle resume sections, swap synonyms, randomly drop a skill. This teaches the model not to depend on layout or exact wording.
-- **Ensembling.** Stack Random Forest, gradient boosting and Ridge, with out-of-fold predictions feeding a meta-learner.
-- **Tuning.** Use Bayesian search (Optuna) instead of a blind grid search.
+$$\text{Coverage}_{\text{mandatory}} = \frac{|S_{\text{cand}} \cap S_{\text{mand}}|}{|S_{\text{mand}}|}$$
+
+Experience features:
+
+$$\text{ExpRatio} = \min\left(2,\ \frac{Y_{\text{cand}}}{\max(1, Y_{\text{req}})}\right), \qquad \text{ExpDeficit} = \max(0,\ Y_{\text{req}} - Y_{\text{cand}})$$
+
+Education as an ordered scale: none = 0, diploma = 1, bachelor = 2, master = 3, PhD = 4.
+
+### 3.2 Skill knowledge
+- **Aliases:** `k8s → kubernetes`, `postgres → postgresql`, `golang → go`.
+- **Implications:** PyTorch implies deep learning and Python.
+
+### 3.3 Character n-grams
+Add TF-IDF on character n-grams ($n = 3$ to $5$), so typos and compound words still match. TF-IDF weight:
+
+$$\text{tfidf}(t, d) = \text{tf}(t, d) \cdot \log\frac{N}{1 + \text{df}(t)}$$
+
+### 3.4 Data augmentation
+- Shuffle resume sections.
+- Swap synonyms with probability $p = 0.2$.
+- Drop a random skill with probability $p = 0.05$.
+
+### 3.5 Ensembling
+Stack several models (Random Forest, gradient boosting, Ridge). Train them with 5-fold out-of-fold predictions, then fit a meta-model on top:
+
+$$\hat{y} = \sum_{k=1}^{K}\beta_k \hat{y}_k, \qquad \beta_k \ge 0,\ \sum_k \beta_k = 1$$
+
+### 3.6 Hyperparameter tuning
+Use Bayesian search (Optuna) over `max_depth`, `min_samples_leaf`, `learning_rate` and regularisation, optimising cross-validated MAE.
 
 ---
 
 ## Q4. How does it handle unseen skills, roles and profiles?
 
-**Plain English:** New tools appear every month. The system should still make a sensible guess and say when it is unsure, instead of failing quietly.
-
-Use a **fallback ladder**, from most to least certain:
+New tools appear every month, so the system needs a fallback ladder, from most to least certain:
 
 1. **Dictionary and alias match.** Highest confidence.
-2. **Fuzzy matching** (Levenshtein distance, thresholds around 80-90%) for typos and spelling variants. It must never turn "Java" into "JavaScript".
-3. **Character n-grams** so "TensorFlow-Lite" still looks close to "TensorFlow".
-4. **Sentence embeddings** (for example all-MiniLM-L6-v2) so "orchestration tooling" can still relate to "Kubernetes".
-5. **Structural fallback.** Use experience and education only, and mark the result as low confidence.
+2. **Fuzzy match.** Levenshtein-based similarity:
 
-Also output an **uncertainty score** (share of unknown tokens). If it is high, tell the recruiter to review manually. Log unknown terms, cluster them, and add the real ones to the skill list.
+   $$\text{Sim}(s_1, s_2) = 1 - \frac{\text{Lev}(s_1, s_2)}{\max(|s_1|, |s_2|)}$$
+
+   Accept at 0.90 or above, flag between 0.80 and 0.89, reject below 0.80. It must never merge "Java" and "JavaScript".
+3. **Character n-grams.** "TensorFlow-Lite" still shares most n-grams with "TensorFlow".
+4. **Sentence embeddings** (for example `all-MiniLM-L6-v2`), compared with cosine similarity:
+
+   $$\cos(\mathbf{u}, \mathbf{v}) = \frac{\mathbf{u} \cdot \mathbf{v}}{\|\mathbf{u}\|\,\|\mathbf{v}\|}$$
+
+5. **Structural fallback.** Use only experience and education, and mark the result as low confidence.
+
+### Uncertainty score
+
+$$U = 1 - \frac{\text{known tokens}}{\text{total tokens}}$$
+
+If $U > 0.4$, tell the recruiter to review manually. Log unknown terms, cluster them, and add the real ones to the skill list.
 
 ---
 
 ## Q5. How do you monitor the model after deployment?
 
-**Plain English:** A model rarely crashes. It slowly gets worse without anyone noticing. So we watch the inputs, the outputs and what recruiters actually do.
+A model rarely crashes. It slowly gets worse without anyone noticing, so watch the inputs, the outputs and recruiter behaviour.
 
-- **Data drift.** Compare live inputs with training data using the KS test and PSI. PSI below 0.1 is healthy, 0.1-0.25 is a warning, above 0.25 is an alert.
-- **Output monitoring.** Track the daily share of each class and the score histogram. A sudden jump (12% suitable to 45%) usually means a parsing bug.
-- **Delayed feedback.** Real outcomes (interview, offer, retention) take months, so use proxies such as the **recruiter override rate**.
-- **Safe releases.** Run the new model in shadow mode first, then a 90/10 A/B test before full rollout.
-- **Fairness.** Apply the four-fifths rule to selection rates across groups. Below 0.80, raise an alert and pause automated filtering.
+### 5.1 Data drift
+- **KS test** for numeric features (experience, similarity scores):
+
+  $$D = \sup_x |F_{\text{train}}(x) - F_{\text{live}}(x)|$$
+
+  Alert when $p < 0.01$.
+- **Population Stability Index (PSI):**
+
+  $$\text{PSI} = \sum_{k=1}^{K}(A_k - R_k)\ln\frac{A_k}{R_k}$$
+
+  | PSI | Meaning |
+  |-----|---------|
+  | < 0.1 | Healthy |
+  | 0.1 - 0.25 | Warning |
+  | ≥ 0.25 | Serious drift, investigate |
+
+### 5.2 Output monitoring
+Track the daily share of each label and the score histogram (mean, median, standard deviation). A sudden jump, such as "suitable" going from 12% to 45%, usually means a parsing bug.
+
+### 5.3 Delayed feedback
+Real outcomes (interview, offer, 90-day retention) take months. Use a proxy in the meantime:
+
+$$\text{Override rate} = \frac{\text{shortlisted by recruiter but predicted unsuitable}}{\text{total shortlisted}}$$
+
+An override rate above 15% means the model no longer matches how recruiters judge candidates.
+
+### 5.4 Safe releases
+Run a new model in shadow mode first (logged, not shown), then a 90/10 A/B test before full rollout.
+
+### 5.5 Fairness
+Apply the four-fifths rule:
+
+$$\frac{\text{selection rate of group}}{\text{selection rate of best group}} \ge 0.8$$
+
+Below 0.8, raise an alert and pause automated filtering.
 
 ---
 
 ## Q6. What are the three biggest limitations, and how would you fix them?
 
-**Plain English:** The model learned from fake, tidy data and reads keywords, not meaning. Both are fixable.
-
 ### 1. Synthetic training data
-The 2,500 rows are generated from templates, so they are cleaner than real resumes. Scores on this data (R² about 0.95) are probably higher than real-world scores.
-**Fix:** Add noise (missing headers, PDF extraction errors, casual wording), and keep a small hand-labelled "golden" set of about 100 real resumes for honest testing.
+The 2,500 rows come from templates, so they are cleaner than real resumes. Test results (MAE about 5.6, $R^2$ about 0.95) are probably higher than real-world performance, because the model learns the generator's own rules.
+
+**Fix:**
+- Add noise: drop 10-25% of section headers, add PDF extraction errors, use casual wording.
+- Keep a hand-labelled "golden" set of about 100 real resumes for honest testing.
 
 ### 2. Keyword matching, not meaning
-Skills come from regex and an alias table plus TF-IDF. So "built a Kubernetes platform" and "did a Kubernetes tutorial" look the same, and a negative mention ("decided against Docker") can still count as a skill. Generic phrases such as "communication" are also picked up as skills.
-**Fix:** Add a cross-encoder or sentence embeddings that understand context and negation, and weight skills by where they appear (project bullets count more than a skills list).
+Skills come from regex rules, an alias table and TF-IDF. So:
+- "built a Kubernetes platform" and "did a Kubernetes tutorial" look the same;
+- "decided against Docker" still counts Docker as a skill;
+- generic phrases like "communication skills" are picked up as skills.
+
+**Fix:**
+- Add a cross-encoder or sentence embeddings that understand context and negation.
+- Weight skills by where they appear:
+
+  $$W_{\text{skill}} = 1.0 \cdot \mathbb{I}(\text{project}) + 0.5 \cdot \mathbb{I}(\text{skills list}) + 0.2 \cdot \mathbb{I}(\text{education})$$
 
 ### 3. Fixed skill list
 The skill list and alias table are written by hand. New tools (vLLM, Polars, DuckDB) are missed until someone adds them, and each new industry needs more manual work.
-**Fix:** Use an NER model to find skills from context, and sync with public taxonomies such as ESCO and O*NET.
+
+**Fix:**
+- Use an NER model to find skills from sentence context.
+- Sync with public taxonomies such as ESCO and O*NET.
+- Place a new skill near related ones by averaging the embeddings of skills it often appears with.

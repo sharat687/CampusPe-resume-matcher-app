@@ -31,8 +31,7 @@ def _warm_up_model():
     """Load the model at startup (training it if there's no saved file).
 
     Without this the first click on "Analyze" would sit through the training.
-    NOTE: the return value is cached too, so if training failed the app stays on
-    the rule-based fallback until it restarts, with no message on screen.
+    If it fails, predict() tries again on the next analysis.
     """
     return _load_model() is not None
 

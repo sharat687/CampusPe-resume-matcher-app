@@ -120,7 +120,7 @@ def extract_features(
     1. skill_match_ratio: Jaccard similarity between candidate skills and JD skills
     2. mandatory_skill_match: Fraction of required/mandatory skills satisfied
     3. optional_skill_match: Fraction of preferred/bonus skills satisfied
-    4. experience_match_ratio: min(candidate_exp / required_exp, 1.5) or 0 if required is 0
+    4. experience_match_ratio: min(candidate_exp / required_exp, 1.5), or 1.0 if the JD gives no years
     5. experience_gap: candidate_exp - required_exp (can be negative)
     6. education_match: 1.0 if candidate meets or exceeds requirement, 0.0 otherwise
     7. education_level_diff: candidate_level - required_level (ordinal: 0 to 5)
@@ -186,16 +186,14 @@ def extract_features(
         optional_skill_match = 0.0
 
     # 4 & 5. Experience ratio (capped at 1.5) and raw gap in years.
-    # NOTE: when the JD states no years we return 0.0, the same value as "no
-    # experience at all". The dataset generator gives full experience credit in
-    # that case, and predict.py's explanation and rule-based score read 0 as a gap.
     cand_exp = float(resume_info.get("experience_years", 0.0))
     req_exp = float(jd_info.get("experience_years", 0.0))
 
     if req_exp > 0.0:
         experience_match_ratio = min(cand_exp / req_exp, 1.5)
     else:
-        experience_match_ratio = 0.0
+        # No years asked for, so the requirement is met (same as the dataset generator).
+        experience_match_ratio = 1.0
 
     experience_gap = cand_exp - req_exp
 

@@ -14,6 +14,7 @@ import os
 import json
 import joblib
 import numpy as np
+from functools import lru_cache
 from pathlib import Path
 
 from src.preprocessing import preprocess_resume, preprocess_job_description, extract_structured_info
@@ -62,12 +63,59 @@ def _get_model_path():
     return model_path
 
 
-def _load_model():
-    """Load the trained model pipeline."""
-    model_path = _get_model_path()
-    if not model_path.exists():
+MODEL_FEATURES = [
+    "skill_match_ratio", "mandatory_skill_match", "optional_skill_match",
+    "experience_match_ratio", "experience_gap", "education_match",
+    "education_level_diff", "tfidf_cosine_sim", "keyword_overlap_ratio",
+    "resume_length_tokens", "jd_length_tokens", "domain_keyword_match",
+    "certification_match_score", "years_per_skill", "role_title_similarity",
+    "total_skills_count", "skill_gap_count"
+]
+
+
+def _train_model_from_dataset(model_path):
+    """Train the Random Forest model from data/dataset.csv and save it.
+
+    Used when no saved model exists (e.g. a fresh Streamlit Cloud deploy),
+    so the hosted app always runs the ML model rather than the rule-based fallback.
+    """
+    import pandas as pd
+    from src.models import train_random_forest
+
+    dataset_path = Path(__file__).parent.parent / "data" / "dataset.csv"
+    if not dataset_path.exists():
         return None
-    return joblib.load(model_path)
+
+    df = pd.read_csv(dataset_path)
+    rows = [
+        extract_features(str(r.resume_text), str(r.job_description))
+        for r in df.itertuples()
+    ]
+    X = pd.DataFrame(rows).reindex(columns=MODEL_FEATURES, fill_value=0)
+    X = X.fillna(0).replace([np.inf, -np.inf], 0)
+    model = train_random_forest(X.values, df["true_score"].values, tune_hyperparameters=True)
+
+    try:
+        model_path.parent.mkdir(parents=True, exist_ok=True)
+        joblib.dump(model, model_path)
+    except OSError:
+        pass  # read-only filesystem: keep the in-memory model
+    return model
+
+
+@lru_cache(maxsize=1)
+def _load_model():
+    """Load the trained model pipeline, training it first if none is saved."""
+    model_path = _get_model_path()
+    if model_path.exists():
+        try:
+            return joblib.load(model_path)
+        except Exception:
+            pass  # incompatible/corrupt file (e.g. scikit-learn version change): retrain
+    try:
+        return _train_model_from_dataset(model_path)
+    except Exception:
+        return None
 
 
 def _get_suitability_label(score: float) -> str:

@@ -1,7 +1,8 @@
-"""Utility functions for resume and job description text processing and extraction.
+"""Low-level text helpers shared by the rest of the package.
 
-Provides text cleaning, comprehensive skill database management, regex-based experience
-and education parsing, certification detection, and domain keyword mapping.
+Text cleaning, the hard-coded skill list, regex parsers for experience and
+education, certification lookup, and the domain keyword sets. Everything here
+is plain regex and dictionaries, with no ML.
 """
 
 import re
@@ -9,62 +10,49 @@ from typing import Dict, List, Optional, Set, Tuple
 
 
 def clean_text(text: Optional[str]) -> str:
-    """Clean and normalize raw text for NLP feature extraction.
-
-    Performs lowercasing, removes URLs, HTML tags, special symbols,
-    and collapses redundant whitespaces.
+    """Lowercase the text and strip URLs, HTML tags, emails and stray symbols.
 
     Args:
-        text: Input raw string (resume or job description).
+        text: A resume or JD.
 
     Returns:
-        Cleaned, normalized string. Returns empty string if input is None or non-string.
+        The cleaned string, or "" for None / non-string input.
     """
     if text is None or not isinstance(text, str):
         return ""
 
-    # Convert to lowercase
     cleaned = text.lower()
 
-    # Remove URL links
-    cleaned = re.sub(r"https?://\S+|www\.\S+", " ", cleaned)
-
-    # Remove HTML tags
-    cleaned = re.sub(r"<.*?>", " ", cleaned)
-
-    # Remove email addresses
+    cleaned = re.sub(r"https?://\S+|www\.\S+", " ", cleaned)  # URLs
+    cleaned = re.sub(r"<.*?>", " ", cleaned)                  # HTML tags
+    # Emails. The text is already lowercase, so [A-Z|a-z] could just be [a-z]
+    # (the "|" inside the class also matches a literal pipe).
     cleaned = re.sub(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b", " ", cleaned)
 
-    # Retain alphanumeric characters, hyphens, pluses (for C++, etc.), slashes, and periods
-    # Replace other punctuation and special symbols with spaces
+    # Keep + # . / - because skill names use them (c++, c#, node.js, ci/cd, a/b testing).
+    # Every other symbol becomes a space.
     cleaned = re.sub(r"[^\w\s\+\#\./\-]", " ", cleaned)
 
-    # Replace multiple hyphens or dots with single space if isolated
+    # A lone "-", "." or "/" with spaces on both sides is just a separator; drop it.
     cleaned = re.sub(r"\s+[\-\./]\s+", " ", cleaned)
 
-    # Normalize multiple whitespace characters to a single space
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
 
     return cleaned
 
 
 def get_skill_database() -> Dict[str, List[str]]:
-    """Return a comprehensive skill taxonomy categorized by technical and domain areas.
+    """Return the hand-written skill list, grouped into 10 categories.
 
-    Contains 10 categories with 20+ verified industry skills per category:
-    - programming
-    - data_science
-    - web
-    - cloud
-    - soft_skills
-    - marketing
-    - finance
-    - healthcare
-    - design
-    - databases
+    Categories: programming, data_science, web, cloud, soft_skills, marketing,
+    finance, healthcare, design, databases. Each has roughly 20-30 lowercase names.
+
+    NOTE: there is no synonym table. "js", "reactjs", "nodejs", "postgres", "k8s"
+    are not recognised, and data/generate_dataset.py writes exactly those variants
+    into resumes and JDs. A skill can be present and still count as missing.
 
     Returns:
-        Dictionary mapping category names to lists of lowercase skill names.
+        {category: [skill, ...]}
     """
     skills: Dict[str, List[str]] = {
         "programming": [
@@ -150,18 +138,18 @@ def get_skill_database() -> Dict[str, List[str]]:
 def extract_skills_from_text(
     text: str, skill_database: Optional[Dict[str, List[str]]] = None
 ) -> List[str]:
-    """Extract distinct skills from raw or cleaned text using a skill dictionary.
+    """Find which skills from the skill list appear in the text.
 
-    Matches both multi-word skill phrases and single tokens with word-boundary awareness
-    to avoid substring false positives (e.g., 'c' or 'r').
+    Skills must appear as whole words ("java" won't match inside "javascript").
+    "c", "r" and "go" are too ambiguous for that, so they only count when a word
+    like "programming" or "language" sits next to them.
 
     Args:
-        text: Input resume or job description text.
-        skill_database: Optional skill dictionary mapping categories to skill lists.
-            If None, the default taxonomy from `get_skill_database()` is used.
+        text: A resume or JD (raw or cleaned; we clean it again here).
+        skill_database: Custom {category: [skills]} map. Defaults to get_skill_database().
 
     Returns:
-        Sorted list of unique skills detected in the text.
+        Sorted list of the skills found.
     """
     if not text or not isinstance(text, str):
         return []
@@ -172,7 +160,8 @@ def extract_skills_from_text(
     normalized_text = f" {clean_text(text)} "
     extracted_skills: Set[str] = set()
 
-    # Collect and sort all skills from longest to shortest (multi-word first)
+    # Flatten the categories. Sorting longest-first doesn't change the result
+    # (each skill is checked on its own), but it keeps the loop order predictable.
     all_skills = set()
     for cat_skills in skill_database.values():
         for skill in cat_skills:
@@ -181,10 +170,13 @@ def extract_skills_from_text(
     sorted_skills = sorted(all_skills, key=lambda s: len(s), reverse=True)
 
     for skill in sorted_skills:
-        # Special handling for single-character or short programming languages: c, r, go
+        # One-letter languages. A bare "c" or "r" is everywhere, so we need context.
         if skill in {"c", "r"}:
+            # NOTE: `pattern` is built but never used. Only context_pattern is checked.
             pattern = rf"(?:\b|(?<=[^a-zA-Z0-9]))[#\+\./]?{re.escape(skill)}(?:\b|(?=[^a-zA-Z0-9]))"
-            # Require context like 'c/c++', 'language c', 'experience in r', 'r programming'
+            # Accept "c/c++", "language c", "in r", "r programming" and similar.
+            # NOTE: a plain list like "Skills: C, C++, R" is NOT detected, while
+            # "lives in c block" is, because "in" counts as context.
             context_pattern = (
                 rf"(?:\b(language|programming|developer|in|with)\s+{re.escape(skill)}\b|"
                 rf"\b{re.escape(skill)}\s+(programming|language|developer|code)\b|"
@@ -200,7 +192,8 @@ def extract_skills_from_text(
                 extracted_skills.add(skill)
         else:
             escaped_skill = re.escape(skill)
-            # Use negative lookbehind and lookahead to ensure whole word/token match
+            # Lookarounds instead of \b, because \b breaks on skills that end in
+            # a symbol, like "c++" or "c#".
             pattern = rf"(?<![a-zA-Z0-9]){escaped_skill}(?![a-zA-Z0-9])"
             if re.search(pattern, normalized_text):
                 extracted_skills.add(skill)
@@ -209,22 +202,20 @@ def extract_skills_from_text(
 
 
 def parse_experience_years(text: str) -> float:
-    """Extract the candidate's or requirement's years of experience from text.
+    """Guess years of experience from phrases like "5+ years" or "3-5 yrs".
 
-    Handles varied expressions such as:
-    - '5 years', '5+ years', '5 yrs', '5+ yrs'
-    - '2-3 years', '2 to 3 years', '3 - 5 yrs'
-    - 'minimum 4 years', 'at least 3 years', 'over 6 years'
-    - '3.5 years of experience'
+    Understands "5 years", "5+ yrs", "2-3 years", "2 to 3 years", "at least 4 years",
+    "3.5 years of experience", "experience: 5 years". For a range we take the
+    upper bound, and if there are several mentions we return the largest.
 
-    When a range (e.g., '3-5 years') is encountered, the upper bound is selected.
-    When multiple experience occurrences are found, the maximum is returned.
+    NOTE: this doesn't read job dates ("2019 - 2023"), so a resume with dates only
+    returns 0. It also counts any "N years" phrase ("aged 25 years", "2 years ago").
 
     Args:
-        text: Input resume or job description text.
+        text: A resume or JD.
 
     Returns:
-        Float representing detected years of experience (0.0 if not detected).
+        Years as a float, 0.0 if nothing matched.
     """
     if not text or not isinstance(text, str):
         return 0.0
@@ -232,7 +223,9 @@ def parse_experience_years(text: str) -> float:
     text_lower = text.lower()
     detected_years: List[float] = []
 
-    # Pattern 1: Ranges like '2-3 years', '3 to 5 yrs', '4 - 6+ years'
+    # Ranges: "2-3 years", "3 to 5 yrs", "4 - 6+ years".
+    # NOTE: unlike the two patterns below, there's no 0.5-40 sanity check here,
+    # so "2015 - 2024 years" comes back as 2024 years.
     range_pattern = re.compile(
         r"(\d+(?:\.\d+)?)\s*(?:-|to|\–|\—)\s*(\d+(?:\.\d+)?)\s*(?:\+)?\s*(?:years?|yrs?)",
         re.IGNORECASE,
@@ -245,7 +238,8 @@ def parse_experience_years(text: str) -> float:
         except (ValueError, IndexError):
             continue
 
-    # Pattern 2: Single values like '5+ years', '3 years of experience', 'over 4 yrs'
+    # Single numbers: "5+ years", "3 years of experience", "over 4 yrs".
+    # The leading words are optional, so they only document what we expect to see.
     single_pattern = re.compile(
         r"(?:at least|minimum|min|over|more than|\+)?\s*(\d+(?:\.\d+)?)\s*(?:\+)?\s*"
         r"(?:years?|yrs?)(?:\s+(?:of\s+)?experience)?",
@@ -254,13 +248,14 @@ def parse_experience_years(text: str) -> float:
     for match in single_pattern.finditer(text_lower):
         try:
             val = float(match.group(1))
-            # Filter unrealistic values (e.g. 1999 or 2024 if misidentified as years)
+            # Skip numbers that are really calendar years ("2024 years") or junk.
             if 0.5 <= val <= 40.0:
                 detected_years.append(val)
         except (ValueError, IndexError):
             continue
 
-    # Pattern 3: Prefix experience phrasing like 'experience: 5 years', 'experience of 3 years'
+    # "experience: 5 years", "experience of 3 years". The unit is optional here,
+    # so "Experience: 5" also counts.
     prefix_pattern = re.compile(
         r"(?:experience|exp)[\s\:\-—]+(?:of\s+)?(\d+(?:\.\d+)?)\s*(?:\+)?\s*(?:years?|yrs?)?",
         re.IGNORECASE,
@@ -280,9 +275,19 @@ def parse_experience_years(text: str) -> float:
 
 
 def parse_education_level(text: str) -> int:
-    """Determine the highest education level referenced in text.
+    """Return the highest degree level mentioned anywhere in the text.
 
-    Ordinal mapping:
+    We check from PhD down and stop at the first level that matches.
+
+    NOTE: several patterns are too loose to trust:
+      - r"\\bb\\.?e\\.?\\b" matches the word "be" ("must be a team player"), so almost
+        every JD reads as needing a Bachelor's at least.
+      - r"\\bm\\.?s\\.?\\b" matches "MS Excel" / "MS Office" (reads as a Master's).
+      - r"\\bmaster" matches "Scrum Master".
+    The text is also scanned as a whole, so "managed a team of PhD researchers"
+    counts as a PhD.
+
+    Levels:
     - 5: Doctorate / PhD
     - 4: Master's Degree (M.S., M.Tech, MBA, MCA, M.A., etc.)
     - 3: Bachelor's Degree (B.S., B.Tech, B.E., BBA, B.A., B.Sc., etc.)
@@ -291,10 +296,10 @@ def parse_education_level(text: str) -> int:
     - 0: Unknown / Unspecified
 
     Args:
-        text: Input resume or job description text.
+        text: A resume or JD.
 
     Returns:
-        Integer score from 0 to 5 representing highest education level detected.
+        0-5 (see the levels above).
     """
     if not text or not isinstance(text, str):
         return 0
@@ -387,17 +392,17 @@ def parse_education_level(text: str) -> int:
 
 
 def extract_certifications(text: str) -> List[str]:
-    """Identify common professional industry certifications within text.
+    """Look for well-known certifications (AWS, Azure, PMP, CISSP, CPA, Six Sigma...).
 
-    Detects certifications across Cloud (AWS, Azure, GCP), Project Management
-    (PMP, Scrum Master, PRINCE2), Security (CISSP, CEH, CompTIA), Finance
-    (CPA, CFA), and Quality (Six Sigma).
+    NOTE: patterns ending in "+" followed by \\b (Security+, Network+, A+) can't
+    match before a space or end of text, because there's no word boundary between
+    "+" and a space. Short acronyms like CSM, CMA and PSM also match tool names.
 
     Args:
-        text: Input resume or job description text.
+        text: A resume or JD.
 
     Returns:
-        List of identified certification names in standard title case format.
+        Sorted list of display names, e.g. ["AWS Certified", "PMP"].
     """
     if not text or not isinstance(text, str):
         return []
@@ -453,13 +458,15 @@ def extract_certifications(text: str) -> List[str]:
 
 
 def compute_domain_keywords() -> Dict[str, Set[str]]:
-    """Return verified sets of domain-specific keywords across professional domains.
+    """Return hand-picked keywords for each job domain.
 
-    Enables computing domain affinity and context overlap between candidates
-    and job descriptions.
+    Used for the domain_keyword_match feature: what share of the JD's domain
+    words also show up in the resume. Some words ("compliance", "retention")
+    sit in more than one domain, which is fine because only the words are compared.
+    NOTE: Sales and HR are dataset categories but have no keyword set here.
 
     Returns:
-        Dictionary mapping job category to a set of canonical lowercased domain keywords.
+        {domain: {keyword, ...}}, all lowercase.
     """
     domain_keywords: Dict[str, Set[str]] = {
         "software_engineering": {

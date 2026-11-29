@@ -32,7 +32,7 @@ warnings.filterwarnings('ignore')
 PROJECT_ROOT = Path(__file__).parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.feature_extraction import extract_features
+from src.feature_extraction import FEATURE_VERSION, extract_features
 from src.models import compare_models, get_best_model
 from src.evaluation import (
     evaluate_model, 
@@ -295,6 +295,7 @@ def main():
     
     os.makedirs(MODELS_DIR, exist_ok=True)
     model_path = MODELS_DIR / "best_model.joblib"
+    best_model.feature_version_ = FEATURE_VERSION  # lets predict() spot stale models
     joblib.dump(best_model, model_path)
     print(f"  Best model saved to {model_path}")
     

@@ -6,9 +6,9 @@ Usage:
 
 Writes analysis/eda_findings.md, analysis/error_analysis.md and several PNGs in plots/.
 
-NOTE: the error analysis runs on all 2,500 rows, so about 70% of what it looks
-at is data the model was trained on. Errors will look smaller than they are on
-new resumes. Re-create train.py's split and analyse only the test rows.
+The EDA uses every row. The error analysis uses only the test rows, picked
+with the same split (15%, random_state=42) as train.py, so the model is judged
+on data it never saw.
 """
 
 import os
@@ -24,6 +24,7 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 from pathlib import Path
 from datetime import datetime
+from sklearn.model_selection import train_test_split
 
 warnings.filterwarnings('ignore')
 
@@ -37,6 +38,10 @@ DATASET_PATH = PROJECT_ROOT / "data" / "dataset.csv"
 MODELS_DIR = PROJECT_ROOT / "models"
 PLOTS_DIR = PROJECT_ROOT / "plots"
 ANALYSIS_DIR = PROJECT_ROOT / "analysis"
+
+# Must match train.py so the error analysis looks at the same test rows.
+RANDOM_STATE = 42
+TEST_SIZE = 0.15
 
 FEATURE_NAMES = [
     "skill_match_ratio", "mandatory_skill_match", "optional_skill_match",
@@ -187,11 +192,15 @@ def generate_eda_findings(df, features_df, save_dir):
     if 'job_category' in df.columns:
         fig, axes = plt.subplots(1, 2, figsize=(14, 6))
         
-        # boxplot(labels=...) is deprecated in matplotlib 3.9+ (use tick_labels=).
+        # matplotlib 3.9 renamed boxplot's labels= to tick_labels= and 3.11 removed
+        # the old name, so pick whichever this version accepts.
         categories = df['job_category'].unique()
         category_data = [df[df['job_category'] == cat]['true_score'].values for cat in categories]
         
-        bp = axes[0].boxplot(category_data, labels=categories, patch_artist=True)
+        try:
+            bp = axes[0].boxplot(category_data, tick_labels=categories, patch_artist=True)
+        except TypeError:  # matplotlib < 3.9
+            bp = axes[0].boxplot(category_data, labels=categories, patch_artist=True)
         for patch in bp['boxes']:
             patch.set_facecolor('lightsteelblue')
         axes[0].set_title('Score Distribution by Job Category')
@@ -550,7 +559,15 @@ def main():
     if model_path.exists():
         model = joblib.load(model_path)
         print(f"\n  Model loaded from {model_path}")
-        generate_error_analysis(model, features_df, df, str(ANALYSIS_DIR))
+        # Same split as train.py. Splitting row positions gives the same rows,
+        # because train_test_split shuffles by position, not by content.
+        _, test_rows = train_test_split(
+            np.arange(len(df)), test_size=TEST_SIZE, random_state=RANDOM_STATE
+        )
+        test_features = features_df.iloc[test_rows].reset_index(drop=True)
+        test_df = df.iloc[test_rows].reset_index(drop=True)
+        print(f"  Error analysis on {len(test_rows)} held-out test rows")
+        generate_error_analysis(model, test_features, test_df, str(ANALYSIS_DIR))
     else:
         print("\n  WARNING: No trained model found. Run 'python train.py' first.")
         print("  Skipping error analysis.")

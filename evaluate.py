@@ -379,7 +379,7 @@ def generate_error_analysis(model, features_df, df, save_dir):
             pct = count / len(errors) * 100
             f.write(f"| {lo}-{hi} | {count} | {pct:.1f}% |\n")
         
-        # 30/60 cut-offs here, the same as the app. (src/evaluation.py uses 40/70.)
+        # 30/60 cut-offs, the same as the app and src/evaluation.py.
         y_labels = np.where(y >= 60, 'Suitable', np.where(y >= 30, 'Partially Suitable', 'Unsuitable'))
         p_labels = np.where(predictions >= 60, 'Suitable', np.where(predictions >= 30, 'Partially Suitable', 'Unsuitable'))
         

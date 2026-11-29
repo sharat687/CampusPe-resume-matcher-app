@@ -47,9 +47,7 @@ def get_skill_database() -> Dict[str, List[str]]:
     Categories: programming, data_science, web, cloud, soft_skills, marketing,
     finance, healthcare, design, databases. Each has roughly 20-30 lowercase names.
 
-    NOTE: there is no synonym table. "js", "reactjs", "nodejs", "postgres", "k8s"
-    are not recognised, and data/generate_dataset.py writes exactly those variants
-    into resumes and JDs. A skill can be present and still count as missing.
+    Aliases like "js", "reactjs" or "k8s" are handled by SKILL_SYNONYMS below.
 
     Returns:
         {category: [skill, ...]}
@@ -135,6 +133,44 @@ def get_skill_database() -> Dict[str, List[str]]:
     return skills
 
 
+# Alias -> name used in get_skill_database(). Keys are matched as whole words in
+# cleaned (lowercase) text. Short ambiguous aliases ("cv", "tf", "ts") are left
+# out on purpose because they mean other things too.
+SKILL_SYNONYMS: Dict[str, str] = {
+    "ml": "machine learning",
+    "dl": "deep learning",
+    "deep neural nets": "deep learning",
+    "torch": "pytorch",
+    "sklearn": "scikit-learn",
+    "spark": "apache spark",
+    "pyspark": "apache spark",
+    "k8s": "kubernetes",
+    "js": "javascript",
+    "es6": "javascript",
+    "reactjs": "react",
+    "nodejs": "node.js",
+    "postgres": "postgresql",
+    "psql": "postgresql",
+    "mongo": "mongodb",
+    "rdbms": "sql",
+    "rest apis": "rest api",
+    "restful web services": "restful apis",
+    "microservice architecture": "microservices",
+    "golang": "go",
+    "amazon web services": "aws",
+    "continuous integration": "ci/cd",
+    "continuous delivery": "ci/cd",
+    "google adwords": "google ads",
+    "ga4": "google analytics",
+    "search engine optimization": "seo",
+    "search engine marketing": "sem",
+    "ppc": "sem",
+    "smm": "social media marketing",
+    "user interface design": "ui design",
+    "user experience design": "ux design",
+}
+
+
 def extract_skills_from_text(
     text: str, skill_database: Optional[Dict[str, List[str]]] = None
 ) -> List[str]:
@@ -169,25 +205,29 @@ def extract_skills_from_text(
 
     sorted_skills = sorted(all_skills, key=lambda s: len(s), reverse=True)
 
+    # clean_text() turns commas into spaces, so list detection for c / r / go
+    # has to look at the lowercased original text instead.
+    raw_lower = text.lower()
+
     for skill in sorted_skills:
-        # One-letter languages. A bare "c" or "r" is everywhere, so we need context.
-        if skill in {"c", "r"}:
-            # NOTE: `pattern` is built but never used. Only context_pattern is checked.
-            pattern = rf"(?:\b|(?<=[^a-zA-Z0-9]))[#\+\./]?{re.escape(skill)}(?:\b|(?=[^a-zA-Z0-9]))"
-            # Accept "c/c++", "language c", "in r", "r programming" and similar.
-            # NOTE: a plain list like "Skills: C, C++, R" is NOT detected, while
-            # "lives in c block" is, because "in" counts as context.
-            context_pattern = (
-                rf"(?:\b(language|programming|developer|in|with)\s+{re.escape(skill)}\b|"
-                rf"\b{re.escape(skill)}\s+(programming|language|developer|code)\b|"
-                rf"(?:^|\s)(?:c/c\+\+|c\+\+/c|r/python|python/r)(?:\s|$))"
-            )
-            if re.search(context_pattern, normalized_text):
+        # "c", "r" and "go" are normal words too, so a bare match isn't enough.
+        if skill in {"c", "r", "go"}:
+            if _is_list_item(skill, raw_lower):
+                # Written as an item in a list: "Skills: C, C++, R" or "Python, Go, Docker."
                 extracted_skills.add(skill)
-        elif skill == "go":
-            context_pattern = (
-                r"\b(golang|go\s+language|go\s+programming|go\s+developer|language\s+go)\b"
-            )
+                continue
+            if skill == "go":
+                context_pattern = (
+                    r"\b(golang|go\s+language|go\s+programming|go\s+developer|language\s+go)\b"
+                )
+            else:
+                # "c/c++", "language c", "in r", "r programming" and similar.
+                # NOTE: "in"/"with" still let "lives in c block" through.
+                context_pattern = (
+                    rf"(?:\b(language|programming|developer|in|with)\s+{re.escape(skill)}\b|"
+                    rf"\b{re.escape(skill)}\s+(programming|language|developer|code)\b|"
+                    rf"(?:^|\s)(?:c/c\+\+|c\+\+/c|r/python|python/r)(?:\s|$))"
+                )
             if re.search(context_pattern, normalized_text):
                 extracted_skills.add(skill)
         else:
@@ -198,7 +238,20 @@ def extract_skills_from_text(
             if re.search(pattern, normalized_text):
                 extracted_skills.add(skill)
 
+    # Map aliases ("k8s", "reactjs", "postgres") to the names in the skill list.
+    # Only for skills that are in the list being used, so a custom list still works.
+    for alias, canonical in SKILL_SYNONYMS.items():
+        if canonical in all_skills and canonical not in extracted_skills:
+            if re.search(rf"(?<![a-zA-Z0-9]){re.escape(alias)}(?![a-zA-Z0-9])", normalized_text):
+                extracted_skills.add(canonical)
+
     return sorted(list(extracted_skills))
+
+
+def _is_list_item(skill: str, raw_lower: str) -> bool:
+    """True if `skill` sits between list separators, e.g. ", go," or "skills: c,"."""
+    pattern = rf"(?:^|[,;|•·(:])[ \t]*{re.escape(skill)}[ \t]*(?=[,;|•·)\n.]|$)"
+    return re.search(pattern, raw_lower, re.MULTILINE) is not None
 
 
 def parse_experience_years(text: str) -> float:
@@ -277,15 +330,15 @@ def parse_experience_years(text: str) -> float:
 def parse_education_level(text: str) -> int:
     """Return the highest degree level mentioned anywhere in the text.
 
-    We check from PhD down and stop at the first level that matches.
+    We check from PhD down and stop at the first level that matches. Vague
+    phrases like "degree in" or "university degree" are checked last, so
+    "Minimum High School degree in ..." stays High School.
 
-    NOTE: several patterns are too loose to trust:
-      - r"\\bb\\.?e\\.?\\b" matches the word "be" ("must be a team player"), so almost
-        every JD reads as needing a Bachelor's at least.
-      - r"\\bm\\.?s\\.?\\b" matches "MS Excel" / "MS Office" (reads as a Master's).
-      - r"\\bmaster" matches "Scrum Master".
-    The text is also scanned as a whole, so "managed a team of PhD researchers"
-    counts as a PhD.
+    Short forms that are also normal words need dots or a following "in"/"degree":
+    "B.E." or "BE degree" count, the word "be" doesn't. Same for MS, MA, BS, BA,
+    so "MS Excel" isn't a Master's, and "Scrum Master" isn't either.
+    NOTE: the text is scanned as a whole, so "managed a team of PhD researchers"
+    still counts as a PhD.
 
     Levels:
     - 5: Doctorate / PhD
@@ -320,15 +373,18 @@ def parse_education_level(text: str) -> int:
 
     # Master's Degree (Level 4)
     master_patterns = [
-        r"\bmaster(?:'s)?\b",
-        r"\bm\.?s\.?\b(?:\s+in|\s+degree|\b)",
+        r"\bmaster['’]?s\b(?!\s+(?:certified|certification))",
+        r"\bmaster\s+(?:of|in|degree)\b",
+        r"\bm\.s\.?(?![a-z])",
+        r"\bms\s+(?:in|degree)\b",
         r"\bm\.?sc\.?\b",
         r"\bm\.?tech\b",
         r"\bmtech\b",
         r"\bmba\b",
         r"\bmca\b",
         r"\bm\.?eng\b",
-        r"\bm\.?a\.?\b(?:\s+in|\s+degree|\b)",
+        r"\bm\.a\.?(?![a-z])",
+        r"\bma\s+(?:in|degree)\b",
         r"\bpost[\s\-]graduate\b",
         r"\bpostgraduate\b",
         r"\bmaster of science\b",
@@ -341,22 +397,20 @@ def parse_education_level(text: str) -> int:
 
     # Bachelor's Degree (Level 3)
     bachelor_patterns = [
-        r"\bbachelor(?:'s)?\b",
-        r"\bb\.?s\.?\b(?:\s+in|\s+degree|\b)",
+        r"\bbachelor(?:['’]?s)?\b",
+        r"\bb\.s\.?(?![a-z])",
+        r"\bbs\s+(?:in|degree)\b",
         r"\bb\.?sc\.?\b",
         r"\bb\.?tech\b",
         r"\bbtech\b",
-        r"\bb\.?e\.?\b(?:\s+in|\s+degree|\b)",
-        r"\bbe\b(?:\s+in\s+[a-z]+|\s+degree)",
+        r"\bb\.e\.?(?![a-z])",
+        r"\bbe\s+degree\b",
         r"\bbba\b",
         r"\bbca\b",
         r"\bb\.?com\b",
         r"\bb\.?eng\b",
-        r"\bb\.?a\.?\b(?:\s+in|\s+degree|\b)",
-        r"\bundergraduate\b",
-        r"\bdegree in\b",
-        r"\buniversity degree\b",
-        r"\bcollege degree\b"
+        r"\bb\.a\.?(?![a-z])",
+        r"\bba\s+(?:in|degree)\b",
     ]
     for p in bachelor_patterns:
         if re.search(p, text_lower):
@@ -387,6 +441,17 @@ def parse_education_level(text: str) -> int:
     for p in high_school_patterns:
         if re.search(p, text_lower):
             return 1
+
+    # Last resort: a degree is mentioned but no level is named. Assume Bachelor's.
+    generic_degree_patterns = [
+        r"\bundergraduate\b",
+        r"\bdegree in\b",
+        r"\buniversity degree\b",
+        r"\bcollege degree\b",
+    ]
+    for p in generic_degree_patterns:
+        if re.search(p, text_lower):
+            return 3
 
     return 0
 

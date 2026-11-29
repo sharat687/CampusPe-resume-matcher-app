@@ -29,20 +29,16 @@ from src.utils import (
 
 
 # What each score band means, shown in the UI and returned in the JSON.
-# NOTE: these bands (60/40/20) don't line up with the label cut-offs in
-# _get_suitability_label (60/30). A 35 is labelled "Partially Suitable" but
-# described here as a "Weak Match".
+# The 60 and 30 edges are the same cut-offs as _get_suitability_label.
 SCORE_GUIDE = {
-    "80-100": "Strong Match — Candidate meets or exceeds most requirements. "
+    "80-100": "Strong Match (Suitable) — Candidate meets or exceeds most requirements. "
               "High skill overlap, adequate experience, and appropriate qualifications.",
-    "60-79":  "Good Match — Candidate meets many core requirements with some gaps. "
+    "60-79":  "Good Match (Suitable) — Candidate meets many core requirements with some gaps. "
               "Worth considering for interview.",
-    "40-59":  "Partial Match — Candidate has some relevant skills/experience but "
-              "significant gaps exist. May need training or is a stretch candidate.",
-    "20-39":  "Weak Match — Major misalignments in skills, experience, or domain. "
-              "Unlikely to be a good fit without significant upskilling.",
-    "0-19":   "Poor Match — Very little overlap between candidate profile and job "
-              "requirements. Different domain or career level entirely."
+    "30-59":  "Partial Match (Partially Suitable) — Candidate has some relevant skills/experience "
+              "but significant gaps exist. May need training or is a stretch candidate.",
+    "0-29":   "Poor Match (Unsuitable) — Major misalignments in skills, experience, or domain. "
+              "Unlikely to be a good fit without significant upskilling."
 }
 
 # Display names for the 0-5 levels from utils.parse_education_level().
@@ -133,8 +129,7 @@ def _load_model():
 def _get_suitability_label(score: float) -> str:
     """Map a 0-100 score to a label: >=60 Suitable, >=30 Partially Suitable, else Unsuitable.
 
-    These cut-offs match data/generate_dataset.py. src/evaluation.py uses 40/70,
-    so the accuracy it reports is for different buckets than the ones users see.
+    The same cut-offs are used by data/generate_dataset.py and src/evaluation.py.
     """
     if score >= 60:
         return "Suitable"
@@ -246,12 +241,12 @@ def _generate_explanation(
         explanations.append(f"❌ Weak skill alignment ({mandatory_ratio*100:.0f}% of required skills matched).")
     
     # Experience.
-    # NOTE: experience_match_ratio is 0 when the JD gives no years, so this prints
-    # "Significant experience gap" for every JD without a years requirement.
     exp_match = features.get("experience_match_ratio", 0)
     exp_gap = features.get("experience_gap", 0)
-    
-    if exp_match >= 1.0:
+
+    if jd_info.get("experience_years", 0) == 0:
+        explanations.append("✅ The job description doesn't ask for a set number of years.")
+    elif exp_match >= 1.0:
         explanations.append(f"✅ Experience requirement met or exceeded.")
     elif exp_match >= 0.7:
         explanations.append(f"⚠️ Slightly below experience requirement (gap: {abs(exp_gap):.1f} years).")
@@ -475,11 +470,8 @@ def _rule_based_score(features: dict) -> float:
 
     Skills 40%, experience 25%, education 15%, text similarity 20%. Roughly the
     same weights the dataset generator uses, except that the generator's 20%
-    is domain match, not text similarity.
-
-    NOTE: a JD with no years gives experience_match_ratio = 0, so that 25% is lost
-    and the best possible score drops to 75. The generator gives full experience
-    credit in that case.
+    is domain match, not text similarity. A JD with no years gives full
+    experience credit, as in the generator.
     """
     skill_score = features.get("mandatory_skill_match", 0) * 0.7 + \
                   features.get("skill_match_ratio", 0) * 0.3

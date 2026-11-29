@@ -1,10 +1,8 @@
 """
-app.py - Streamlit Web UI for Resume-Job Suitability Matching
+app.py: the Streamlit front end.
 
-Provides a user-friendly interface for:
-- Uploading PDF resumes or entering resume text
-- Entering job descriptions
-- Viewing detailed suitability predictions
+Paste or upload a resume (PDF), paste a job description, and see the score,
+matched and missing skills, and the explanation from src.predict.predict().
 
 Run with: streamlit run app.py
 """
@@ -14,14 +12,12 @@ import json
 import sys
 import os
 
-# Add project root to path
+# Make `src` importable however Streamlit was launched.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from src.predict import predict, _load_model
 
-# ============================================================
-# Page Configuration
-# ============================================================
+# Must be the first Streamlit call on the page.
 st.set_page_config(
     page_title="CampusPe Resume Matcher",
     page_icon="🎯",
@@ -32,15 +28,19 @@ st.set_page_config(
 
 @st.cache_resource(show_spinner="Loading the ML model (the first visit after a deploy trains it, about a minute)...")
 def _warm_up_model():
-    """Load (or train once) the model so the first analysis is fast."""
+    """Load the model at startup (training it if there's no saved file).
+
+    Without this the first click on "Analyze" would sit through the training.
+    NOTE: the return value is cached too, so if training failed the app stays on
+    the rule-based fallback until it restarts, with no message on screen.
+    """
     return _load_model() is not None
 
 
 _warm_up_model()
 
-# ============================================================
-# Custom CSS
-# ============================================================
+# Page styles. Note that .main / .sidebar selectors depend on Streamlit's internal
+# class names, which change between releases, so some of these may stop applying.
 st.markdown("""
 <style>
     /* Main container */
@@ -160,11 +160,13 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 
-# ============================================================
-# Helper Functions
-# ============================================================
 def extract_text_from_pdf(uploaded_file):
-    """Extract text from an uploaded PDF file."""
+    """Pull the text out of an uploaded PDF, page by page.
+
+    Scanned (image-only) PDFs come back empty, because there's no OCR.
+    NOTE: Streamlit reruns the whole script on every widget change, so the PDF
+    is parsed again on each rerun. Wrap this in st.cache_data if that gets slow.
+    """
     try:
         import PyPDF2
         reader = PyPDF2.PdfReader(uploaded_file)
@@ -183,7 +185,7 @@ def extract_text_from_pdf(uploaded_file):
 
 
 def get_score_class(suitability):
-    """Get CSS class based on suitability label."""
+    """CSS class for the coloured score box."""
     if suitability == "Suitable":
         return "suitable"
     elif suitability == "Partially Suitable":
@@ -193,7 +195,11 @@ def get_score_class(suitability):
 
 
 def render_skills_badges(skills, badge_class):
-    """Render skills as colored badges."""
+    """Turn a list of strings into HTML badge spans.
+
+    The strings go into HTML unescaped. Today they come from our own skill list
+    and messages, but wrap them in html.escape() before ever showing user text here.
+    """
     if not skills:
         return "<em>None</em>"
     badges = "".join(
@@ -203,9 +209,7 @@ def render_skills_badges(skills, badge_class):
     return badges
 
 
-# ============================================================
-# Sidebar
-# ============================================================
+# Sidebar: what the tool does and how to read the score.
 with st.sidebar:
     st.markdown("## 📋 About")
     st.markdown(
@@ -216,6 +220,8 @@ with st.sidebar:
     
     st.markdown("---")
     
+    # NOTE: these bands don't match the labels. A 35 shows as "Partially Suitable"
+    # in the results but "Weak Match" here (labels flip at 30 and 60).
     st.markdown("## 📊 Score Guide")
     st.markdown("""
     | Range | Label |
@@ -244,9 +250,7 @@ with st.sidebar:
     )
 
 
-# ============================================================
-# Main Content
-# ============================================================
+# Page header.
 st.markdown("""
 <div class="main-header">
     <h1>🎯 Resume-Job Suitability Matcher</h1>
@@ -255,7 +259,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 
-# --- Input Section ---
+# --- Inputs: resume on the left, JD on the right ---
 col1, col2 = st.columns(2)
 
 with col1:
@@ -307,7 +311,7 @@ with col2:
     )
 
 
-# --- Prediction Button ---
+# --- Analyze button, centred with empty side columns ---
 st.markdown("---")
 
 col_btn1, col_btn2, col_btn3 = st.columns([1, 2, 1])
@@ -319,7 +323,7 @@ with col_btn2:
     )
 
 
-# --- Results Section ---
+# --- Results (only after the button is pressed) ---
 if predict_btn:
     if not resume_text.strip():
         st.error("⚠️ Please provide a resume (upload PDF or enter text).")
@@ -332,7 +336,7 @@ if predict_btn:
         st.markdown("---")
         st.markdown("## 📊 Results")
         
-        # --- Score Display ---
+        # Big score box, coloured by label.
         score = result["matching_score"]
         suitability = result["suitability"]
         score_class = get_score_class(suitability)
@@ -349,17 +353,15 @@ if predict_btn:
             """, unsafe_allow_html=True)
         
         with col_details:
-            # Experience Assessment
-            st.markdown('<div class="section-header">🏢 Experience Assessment</div>', 
+            st.markdown('<div class="section-header">🏢 Experience Assessment</div>',
                        unsafe_allow_html=True)
             st.markdown(result["experience_assessment"])
             
-            # Qualification Assessment
-            st.markdown('<div class="section-header">🎓 Qualification Assessment</div>', 
+            st.markdown('<div class="section-header">🎓 Qualification Assessment</div>',
                        unsafe_allow_html=True)
             st.markdown(result["qualification_assessment"])
         
-        # --- Skills Analysis ---
+        # Matched vs missing. "Missing" also holds the experience/degree shortfalls.
         st.markdown("---")
         
         col_matched, col_missing = st.columns(2)
@@ -384,13 +386,13 @@ if predict_btn:
             else:
                 st.success("All identified mandatory requirements are met!")
         
-        # --- Prediction Explanation ---
+        # st.code keeps the line breaks and alignment of the explanation text.
         st.markdown("---")
         st.markdown('<div class="section-header">📝 Prediction Explanation</div>', 
                    unsafe_allow_html=True)
         st.code(result["prediction_explanation"], language=None)
         
-        # --- Confidence Notes ---
+        # Colour each note by matching words in its text, a little fragile but simple.
         if result["confidence_notes"]:
             st.markdown('<div class="section-header">ℹ️ Confidence Notes</div>', 
                        unsafe_allow_html=True)
@@ -402,19 +404,16 @@ if predict_btn:
                 else:
                     st.info(note)
         
-        # --- Score Interpretation ---
         with st.expander("📖 Score Interpretation Guide"):
             for range_str, description in result["score_interpretation"].items():
                 st.markdown(f"**{range_str}**: {description}")
         
-        # --- Raw JSON Output ---
+        # Handy for checking the exact API output.
         with st.expander("🔧 Raw JSON Output (for developers)"):
             st.json(result)
 
 
-# ============================================================
-# Footer
-# ============================================================
+# Footer.
 st.markdown("---")
 st.markdown(
     "<div style='text-align: center; color: #999; font-size: 0.85rem;'>"

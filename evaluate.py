@@ -1,14 +1,14 @@
 """
-evaluate.py - Model Evaluation and Error Analysis Script
-
-Runs comprehensive evaluation on the trained model, including:
-- Detailed metrics computation
-- Error analysis with case studies
-- EDA findings generation
-- Visualization generation
+evaluate.py: EDA plots and an error-analysis report for the saved model.
 
 Usage:
-    python evaluate.py
+    python evaluate.py      (after train.py has saved models/best_model.joblib)
+
+Writes analysis/eda_findings.md, analysis/error_analysis.md and several PNGs in plots/.
+
+NOTE: the error analysis runs on all 2,500 rows, so about 70% of what it looks
+at is data the model was trained on. Errors will look smaller than they are on
+new resumes. Re-create train.py's split and analyse only the test rows.
 """
 
 import os
@@ -49,11 +49,12 @@ FEATURE_NAMES = [
 
 
 def generate_eda_findings(df, features_df, save_dir):
-    """
-    Generate 5+ meaningful EDA findings with visualizations.
-    
-    Performs exploratory and statistical analysis to identify patterns,
-    correlations, anomalies, and potentially misleading relationships.
+    """Make six EDA plots and write them up in analysis/eda_findings.md.
+
+    NOTE: most of the write-up text is fixed. Titles like "Skill Match Ratio Most
+    Strongly Predicts Suitability" and claims like "approximately normal
+    distribution" are printed whatever the data shows. Only a few numbers are
+    filled in. Check the plots before quoting the text.
     """
     print("\n  Generating EDA findings...")
     os.makedirs(save_dir, exist_ok=True)
@@ -61,11 +62,10 @@ def generate_eda_findings(df, features_df, save_dir):
     
     findings = []
     
-    # ---- Finding 1: Score Distribution Analysis ----
+    # ---- 1: score histogram, label counts, mean score per job category ----
     print("    Finding 1: Score Distribution...")
     fig, axes = plt.subplots(1, 3, figsize=(15, 5))
     
-    # Overall distribution
     axes[0].hist(df['true_score'], bins=30, edgecolor='black', alpha=0.7, color='steelblue')
     axes[0].set_title('Overall Score Distribution')
     axes[0].set_xlabel('Suitability Score')
@@ -74,7 +74,6 @@ def generate_eda_findings(df, features_df, save_dir):
     axes[0].axvline(x=30, color='red', linestyle='--', label='Unsuitable threshold')
     axes[0].legend()
     
-    # By category
     if 'suitability_label' in df.columns:
         label_counts = df['suitability_label'].value_counts()
         colors = {'Suitable': '#27ae60', 'Partially Suitable': '#f39c12', 'Unsuitable': '#e74c3c'}
@@ -86,7 +85,6 @@ def generate_eda_findings(df, features_df, save_dir):
             axes[1].text(bar.get_x() + bar.get_width()/2., bar.get_height() + 5,
                         str(count), ha='center', fontweight='bold')
     
-    # By job category
     if 'job_category' in df.columns:
         cat_means = df.groupby('job_category')['true_score'].mean().sort_values()
         axes[2].barh(cat_means.index, cat_means.values, color='steelblue', alpha=0.7)
@@ -109,11 +107,10 @@ def generate_eda_findings(df, features_df, save_dir):
         "plot": "eda_score_distribution.png"
     })
     
-    # ---- Finding 2: Feature Correlation Matrix ----
+    # ---- 2: correlation of every feature with every other and with the score ----
     print("    Finding 2: Feature Correlations...")
     fig, ax = plt.subplots(figsize=(14, 10))
     
-    # Combine features with target
     corr_df = features_df.copy()
     corr_df['true_score'] = df['true_score'].values[:len(features_df)]
     
@@ -128,7 +125,7 @@ def generate_eda_findings(df, features_df, save_dir):
     plt.savefig(os.path.join(PLOTS_DIR, 'eda_correlation_matrix.png'), dpi=150, bbox_inches='tight')
     plt.close()
     
-    # Find top correlations with target
+    # The five features most correlated with the score (by absolute value).
     target_corr = corr_matrix['true_score'].drop('true_score').abs().sort_values(ascending=False)
     top_features = target_corr.head(5)
     
@@ -145,13 +142,13 @@ def generate_eda_findings(df, features_df, save_dir):
         "plot": "eda_correlation_matrix.png"
     })
     
-    # ---- Finding 3: Skill Gap vs Score ----
+    # ---- 3: skill match and experience gap plotted against the score ----
     print("    Finding 3: Skill Gap Analysis...")
     fig, axes = plt.subplots(1, 2, figsize=(14, 5))
     
     axes[0].scatter(features_df['skill_match_ratio'], df['true_score'].values[:len(features_df)],
                    alpha=0.3, s=20, c='steelblue')
-    # Add trend line
+    # Straight-line fit, just to show the direction.
     z = np.polyfit(features_df['skill_match_ratio'], df['true_score'].values[:len(features_df)], 1)
     p = np.poly1d(z)
     x_line = np.linspace(0, features_df['skill_match_ratio'].max(), 100)
@@ -185,12 +182,12 @@ def generate_eda_findings(df, features_df, save_dir):
         "plot": "eda_skill_experience.png"
     })
     
-    # ---- Finding 4: Job Category Performance Variation ----
+    # ---- 4: score spread and sample count per job category ----
     print("    Finding 4: Category Analysis...")
     if 'job_category' in df.columns:
         fig, axes = plt.subplots(1, 2, figsize=(14, 6))
         
-        # Box plot of scores by category
+        # boxplot(labels=...) is deprecated in matplotlib 3.9+ (use tick_labels=).
         categories = df['job_category'].unique()
         category_data = [df[df['job_category'] == cat]['true_score'].values for cat in categories]
         
@@ -201,7 +198,6 @@ def generate_eda_findings(df, features_df, save_dir):
         axes[0].set_ylabel('Suitability Score')
         axes[0].tick_params(axis='x', rotation=45)
         
-        # Category size
         cat_sizes = df['job_category'].value_counts()
         axes[1].bar(cat_sizes.index, cat_sizes.values, color='steelblue', alpha=0.7)
         axes[1].set_title('Samples per Job Category')
@@ -226,7 +222,7 @@ def generate_eda_findings(df, features_df, save_dir):
             "plot": "eda_category_analysis.png"
         })
     
-    # ---- Finding 5: TF-IDF Similarity vs Label ----
+    # ---- 5: TF-IDF similarity per label, and |correlation| per feature ----
     print("    Finding 5: Semantic Similarity Patterns...")
     fig, axes = plt.subplots(1, 2, figsize=(14, 5))
     
@@ -241,7 +237,8 @@ def generate_eda_findings(df, features_df, save_dir):
         axes[0].set_title('TF-IDF Similarity Distribution by Label')
         axes[0].legend()
     
-    # Feature importance proxy: correlation with target
+    # Correlation isn't model importance: it misses non-linear effects and double-counts
+    # correlated features. The chart title says "importance"; read it as "correlation".
     target_corr_abs = corr_matrix['true_score'].drop('true_score').abs().sort_values(ascending=True)
     colors = plt.cm.RdYlGn(np.linspace(0.2, 0.8, len(target_corr_abs)))
     axes[1].barh(target_corr_abs.index, target_corr_abs.values, color=colors)
@@ -266,11 +263,11 @@ def generate_eda_findings(df, features_df, save_dir):
         "plot": "eda_tfidf_importance.png"
     })
     
-    # ---- Finding 6: Missing Data and Anomaly Detection ----
+    # ---- 6: how often each feature is 0, and how often it's an IQR outlier ----
     print("    Finding 6: Data Quality Analysis...")
     fig, axes = plt.subplots(1, 2, figsize=(14, 5))
     
-    # Zero-value analysis (potential missing data)
+    # A 0 can mean "not found by the parser" as well as a real zero.
     zero_counts = (features_df == 0).sum()
     zero_pcts = zero_counts / len(features_df) * 100
     zero_pcts_sorted = zero_pcts.sort_values(ascending=True)
@@ -281,7 +278,7 @@ def generate_eda_findings(df, features_df, save_dir):
     axes[0].axvline(x=50, color='red', linestyle='--', alpha=0.5, label='50% threshold')
     axes[0].legend()
     
-    # Outlier detection
+    # Standard 1.5 x IQR rule.
     q1 = features_df.quantile(0.25)
     q3 = features_df.quantile(0.75)
     iqr = q3 - q1
@@ -311,7 +308,7 @@ def generate_eda_findings(df, features_df, save_dir):
         "plot": "eda_data_quality.png"
     })
     
-    # ---- Save findings ----
+    # ---- Write the markdown report ----
     report_path = os.path.join(save_dir, "eda_findings.md")
     with open(report_path, 'w', encoding='utf-8') as f:
         f.write("# Exploratory Data Analysis — Key Findings\n\n")
@@ -343,7 +340,11 @@ def generate_eda_findings(df, features_df, save_dir):
 
 
 def generate_error_analysis(model, features_df, df, save_dir):
-    """Generate detailed error analysis with 5+ case studies."""
+    """Write error stats, a confusion summary and the 5 worst cases to error_analysis.md.
+
+    The root-cause bullets are simple threshold rules, and the "Suggested
+    Improvements" under each case are the same three lines every time.
+    """
     print("\n  Generating error analysis...")
     os.makedirs(save_dir, exist_ok=True)
     
@@ -353,7 +354,7 @@ def generate_error_analysis(model, features_df, df, save_dir):
     predictions = model.predict(X)
     errors = np.abs(predictions - y)
     
-    # Get top errors
+    # Ten largest absolute errors, biggest first (only the top 5 are written up).
     worst_indices = np.argsort(errors)[-10:][::-1]
     
     report_path = os.path.join(save_dir, "error_analysis.md")
@@ -362,7 +363,6 @@ def generate_error_analysis(model, features_df, df, save_dir):
         f.write(f"**Date**: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n")
         f.write(f"**Model**: Best trained model\n\n")
         
-        # Overall error statistics
         f.write("## Error Statistics\n\n")
         f.write(f"- **Mean Absolute Error**: {errors.mean():.2f}\n")
         f.write(f"- **Median Absolute Error**: {np.median(errors):.2f}\n")
@@ -370,7 +370,7 @@ def generate_error_analysis(model, features_df, df, save_dir):
         f.write(f"- **90th percentile error**: {np.percentile(errors, 90):.2f}\n")
         f.write(f"- **95th percentile error**: {np.percentile(errors, 95):.2f}\n\n")
         
-        # Error distribution
+        # NOTE: the last bucket is [30, 100), so an error of exactly 100 isn't counted.
         f.write("## Error Distribution\n\n")
         f.write("| Error Range | Count | Percentage |\n")
         f.write("|-------------|-------|------------|\n")
@@ -379,7 +379,7 @@ def generate_error_analysis(model, features_df, df, save_dir):
             pct = count / len(errors) * 100
             f.write(f"| {lo}-{hi} | {count} | {pct:.1f}% |\n")
         
-        # Classification confusion
+        # 30/60 cut-offs here, the same as the app. (src/evaluation.py uses 40/70.)
         y_labels = np.where(y >= 60, 'Suitable', np.where(y >= 30, 'Partially Suitable', 'Unsuitable'))
         p_labels = np.where(predictions >= 60, 'Suitable', np.where(predictions >= 30, 'Partially Suitable', 'Unsuitable'))
         
@@ -388,7 +388,6 @@ def generate_error_analysis(model, features_df, df, save_dir):
         f.write(f"- **Total misclassified**: {misclassified.sum()} / {len(y)} "
                f"({misclassified.sum()/len(y)*100:.1f}%)\n\n")
         
-        # Detailed case studies
         f.write("\n---\n\n## Detailed Error Case Studies\n\n")
         
         for case_num, idx in enumerate(worst_indices[:5], 1):
@@ -399,8 +398,7 @@ def generate_error_analysis(model, features_df, df, save_dir):
             actual_label = y_labels[idx]
             pred_label = p_labels[idx]
             
-            # Get original data
-            row = df.iloc[idx]
+            row = df.iloc[idx]  # positions line up because features_df has a fresh 0..n-1 index
             category = row.get('job_category', 'Unknown')
             
             f.write(f"### Case {case_num}: Error = {error:.1f} points\n\n")
@@ -409,7 +407,6 @@ def generate_error_analysis(model, features_df, df, save_dir):
             f.write(f"- **Predicted Score**: {predicted:.1f} ({pred_label})\n")
             f.write(f"- **Absolute Error**: {error:.1f}\n\n")
             
-            # Feature analysis
             f.write("**Key Feature Values:**\n\n")
             f.write("| Feature | Value |\n")
             f.write("|---------|-------|\n")
@@ -417,7 +414,8 @@ def generate_error_analysis(model, features_df, df, save_dir):
                 val = features_df.iloc[idx].get(feat, 0)
                 f.write(f"| {feat} | {val:.4f} |\n")
             
-            # Root cause analysis
+            # Rule-of-thumb guesses. A case can match none of them, and then the
+            # section is left empty.
             feat_values = {feat: features_df.iloc[idx].get(feat, 0) for feat in FEATURE_NAMES}
             
             f.write("\n**Root Cause Analysis:**\n\n")
@@ -448,7 +446,6 @@ def generate_error_analysis(model, features_df, df, save_dir):
             f.write("- Consider ensemble approaches to reduce outlier errors\n\n")
             f.write("---\n\n")
         
-        # Recommendations
         f.write("\n## Recommendations for Improvement\n\n")
         f.write("1. **Expand skill taxonomy**: Many errors stem from unrecognized skill synonyms\n")
         f.write("2. **Add contextual features**: Domain-specific requirements vary significantly\n")
@@ -458,10 +455,9 @@ def generate_error_analysis(model, features_df, df, save_dir):
     
     print(f"    Error analysis saved to {report_path}")
     
-    # Generate error visualization
+    # Four-panel summary: actual vs predicted, residuals, error by score band, confusion matrix.
     fig, axes = plt.subplots(2, 2, figsize=(14, 10))
-    
-    # Actual vs Predicted
+
     axes[0, 0].scatter(y, predictions, alpha=0.3, s=20, c='steelblue')
     axes[0, 0].plot([0, 100], [0, 100], 'r--', linewidth=2, label='Perfect prediction')
     axes[0, 0].set_xlabel('Actual Score')
@@ -469,7 +465,7 @@ def generate_error_analysis(model, features_df, df, save_dir):
     axes[0, 0].set_title('Actual vs Predicted Scores')
     axes[0, 0].legend()
     
-    # Residual distribution
+    # Predicted minus actual here. src/evaluation.py uses the opposite sign.
     residuals = predictions - y
     axes[0, 1].hist(residuals, bins=30, edgecolor='black', alpha=0.7, color='coral')
     axes[0, 1].set_xlabel('Residual (Predicted - Actual)')

@@ -17,7 +17,7 @@ import os
 # Add project root to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from src.predict import predict
+from src.predict import predict, _load_model
 
 # ============================================================
 # Page Configuration
@@ -28,6 +28,15 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded"
 )
+
+
+@st.cache_resource(show_spinner="Loading the ML model (the first visit after a deploy trains it, about a minute)...")
+def _warm_up_model():
+    """Load (or train once) the model so the first analysis is fast."""
+    return _load_model() is not None
+
+
+_warm_up_model()
 
 # ============================================================
 # Custom CSS

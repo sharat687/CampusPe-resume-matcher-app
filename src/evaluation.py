@@ -126,9 +126,9 @@ def evaluate_model(
 ) -> Dict[str, Any]:
     """Run the model on a test set and collect regression and 3-class metrics.
 
-    Pass X_test as a DataFrame if you want the feature importance plot:
-    feature names are only recorded from DataFrame columns. train.py passes
-    `.values`, which is why its importance plot always comes out empty.
+    Feature names are only picked up from DataFrame columns. With a plain array,
+    set result["feature_names"] yourself to get the feature importance plot
+    (train.py does this).
 
     Returns:
         Metrics plus y_true / y_pred, the model and the feature names, which is
@@ -470,9 +470,9 @@ def cross_validate_model(
     Each metric is a separate cross_val_score call, so the model is refit 3 x cv
     times. sklearn's cross_validate with several scorers would do it in one pass.
 
-    NOTE: train.py calls this on the full X, test rows included, with a model
-    whose hyperparameters were tuned on the training split. Read the result as a
-    stability check, not as an unbiased score.
+    NOTE: train.py runs this on the train + validation rows with a model whose
+    hyperparameters were tuned on the training split, so it's a little
+    optimistic. Read it as a stability check, not as an unbiased score.
 
     Returns:
         *_mean / *_std for each metric, plus the per-fold values.

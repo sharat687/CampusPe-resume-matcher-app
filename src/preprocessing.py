@@ -1,7 +1,8 @@
-"""Text preprocessing pipeline for resumes and job descriptions.
+"""Turns a raw resume or job description into a dict of structured fields.
 
-Provides structured information extraction, tokenization with optional NLTK support,
-stopword removal, and graceful handling of missing or noisy textual data.
+Tokenizes (with NLTK when it's installed, a regex otherwise), drops stopwords,
+and pulls out skills, years of experience, education level and certifications.
+Empty or non-string input gives back a dict of zeros instead of raising.
 """
 
 import re
@@ -17,7 +18,7 @@ from src.utils import (
     parse_experience_years,
 )
 
-# Standard fallback stopwords when NLTK is unavailable
+# Used only when NLTK or its stopwords corpus can't be loaded.
 FALLBACK_STOPWORDS: Set[str] = {
     "a", "about", "above", "after", "again", "against", "all", "am", "an", "and",
     "any", "are", "aren't", "as", "at", "be", "because", "been", "before", "being",
@@ -41,7 +42,11 @@ FALLBACK_STOPWORDS: Set[str] = {
     "yourself", "yourselves"
 }
 
-# Optional NLTK initialization with silent download / fallback
+# Try NLTK first. If the data files are missing we try to download them once,
+# and if that fails too we fall back to the regex tokenizer and the list above.
+# NOTE: this runs at import time, so a cold start may hit the network.
+# NOTE: after downloading punkt we set the flag to True without testing it again.
+# If the download quietly failed, tokenize_text() raises and falls back on every call.
 try:
     import nltk
     from nltk.corpus import stopwords
@@ -72,13 +77,13 @@ except Exception:
 
 
 def tokenize_text(cleaned_text: str) -> List[str]:
-    """Tokenize cleaned text using NLTK if available, falling back to regex splitting.
+    """Split cleaned text into tokens, using NLTK if it loaded and a regex if not.
 
     Args:
-        cleaned_text: Normalized lowercased string.
+        cleaned_text: Lowercased output of clean_text().
 
     Returns:
-        List of alphanumeric and programming token strings.
+        List of tokens. Punctuation-only tokens are dropped.
     """
     if not cleaned_text:
         return []
@@ -86,25 +91,28 @@ def tokenize_text(cleaned_text: str) -> List[str]:
     if _USE_NLTK_TOKENIZER:
         try:
             tokens = word_tokenize(cleaned_text)
-            # Filter punctuation tokens
+            # word_tokenize returns "," "(" etc. as their own tokens; drop them.
             return [t for t in tokens if re.search(r"\w", t)]
         except Exception:
             pass
 
-    # Fallback regex tokenization retaining common programming characters like c++, c#, .net
+    # Regex fallback. The character class allows + # . / - so that c++, c# and .net
+    # survive, but the trailing \b needs a word character after it, so in practice
+    # "c++" comes out as "c" and ".net" as "net". NLTK also splits "c++" into
+    # "c", "+", "+", and the "+" tokens are then dropped.
     return re.findall(r"\b[a-zA-Z0-9\+\#\./\-]+\b", cleaned_text)
 
 
 def remove_stopwords(tokens: List[str]) -> List[str]:
-    """Remove standard English stopwords and single-character noise from tokens.
+    """Drop English stopwords and one-letter tokens.
 
-    Preserves critical single-character programming languages ('c', 'r').
+    "c" and "r" are kept because they're language names.
 
     Args:
-        tokens: List of token strings.
+        tokens: Tokens from tokenize_text().
 
     Returns:
-        Filtered list of meaningful tokens.
+        The tokens that are left.
     """
     preserved_single_chars = {"c", "r"}
     return [
@@ -116,21 +124,26 @@ def remove_stopwords(tokens: List[str]) -> List[str]:
 def _extract_mandatory_and_optional_skills(
     raw_text: str, all_skills: List[str]
 ) -> Tuple[List[str], List[str]]:
-    """Segment skills into mandatory and preferred categories based on section headings.
+    """Split JD skills into must-have and nice-to-have by looking for section headings.
+
+    We find the first "requirements"-style heading and the first "preferred"-style
+    heading and cut the text between them. Anything we can't place counts as mandatory.
 
     Args:
-        raw_text: Original job description text.
-        all_skills: All unique skills already extracted from the JD.
+        raw_text: The job description as given.
+        all_skills: Every skill already found in the JD.
 
     Returns:
-        Tuple of (mandatory_skills, optional_skills).
+        (mandatory_skills, optional_skills)
     """
     if not all_skills:
         return [], []
 
     text_lower = raw_text.lower()
 
-    # Identify preferred / nice-to-have section boundaries
+    # Phrases that start a nice-to-have section.
+    # NOTE: "optional" and "an advantage" are plain words, not headings. A line like
+    # "remote work optional" makes every skill after it count as optional.
     preferred_markers = [
         "preferred qualifications", "preferred skills", "nice to have", "good to have",
         "desired skills", "bonus points", "bonus qualifications", "plus points",
@@ -155,7 +168,9 @@ def _extract_mandatory_and_optional_skills(
             mandatory_pos = idx
 
     if preferred_pos != -1:
-        # We found a preferred section
+        # There is a nice-to-have section. Work out which block comes first.
+        # NOTE: when "preferred" comes before "requirements", the mandatory chunk runs
+        # to the end of the text and picks up responsibilities, benefits and so on.
         if mandatory_pos != -1 and mandatory_pos < preferred_pos:
             mandatory_chunk = raw_text[mandatory_pos:preferred_pos]
             preferred_chunk = raw_text[preferred_pos:]
@@ -169,10 +184,10 @@ def _extract_mandatory_and_optional_skills(
         mandatory_skills = extract_skills_from_text(mandatory_chunk)
         optional_skills = extract_skills_from_text(preferred_chunk)
 
-        # Remove overlap: if in mandatory, keep it mandatory
+        # A skill listed in both sections stays mandatory.
         optional_skills = [s for s in optional_skills if s not in mandatory_skills]
 
-        # If mandatory section didn't catch everything, any remaining skills go to mandatory
+        # Skills mentioned outside both sections (the intro, say) are treated as mandatory.
         assigned = set(mandatory_skills) | set(optional_skills)
         for s in all_skills:
             if s not in assigned:
@@ -180,20 +195,21 @@ def _extract_mandatory_and_optional_skills(
 
         return sorted(list(set(mandatory_skills))), sorted(list(set(optional_skills)))
 
-    # If no distinct preferred section is found, all extracted skills are deemed mandatory
+    # No nice-to-have section, so every skill counts as required.
     return sorted(all_skills), []
 
 
 def extract_structured_info(text: Optional[str], is_resume: bool = True) -> Dict[str, Any]:
-    """Extract structured attributes, skills, and token representations from raw text.
+    """Parse a resume or JD into the fields the feature code needs.
 
     Args:
-        text: Raw document text (resume or job description).
-        is_resume: True if parsing candidate resume, False if parsing job description.
+        text: The raw document.
+        is_resume: True for a resume. False for a JD, which also gets
+            mandatory_skills / optional_skills / required_skills keys.
 
     Returns:
-        Dictionary containing cleaned text, tokens, skills, experience, education,
-        certifications, and domain keyword matches.
+        Dict with cleaned text, tokens, skills, experience years, education level,
+        certifications and matched domain keywords. Missing text gives zeros/empties.
     """
     default_structure: Dict[str, Any] = {
         "raw_text": "",
@@ -223,7 +239,8 @@ def extract_structured_info(text: Optional[str], is_resume: bool = True) -> Dict
     education = parse_education_level(text)
     certs = extract_certifications(text)
 
-    # Detect domain keywords present in text
+    # Look for domain keywords as whole phrases (padding with spaces avoids partial hits).
+    # We keep the keyword itself, not the domain name, so overlap is keyword-level.
     domain_taxonomies = compute_domain_keywords()
     matched_domains: Set[str] = set()
     cleaned_spaced = f" {cleaned} "
@@ -254,30 +271,10 @@ def extract_structured_info(text: Optional[str], is_resume: bool = True) -> Dict
 
 
 def preprocess_resume(resume_text: Optional[str]) -> Dict[str, Any]:
-    """Execute end-to-end preprocessing on a candidate resume.
-
-    Cleans text, tokenizes, removes stopwords, and structures skills,
-    experience years, education level, and certifications.
-
-    Args:
-        resume_text: Raw resume string.
-
-    Returns:
-        Structured dictionary of candidate qualifications with safe defaults.
-    """
+    """Parse a resume. Thin wrapper around extract_structured_info()."""
     return extract_structured_info(resume_text, is_resume=True)
 
 
 def preprocess_job_description(jd_text: Optional[str]) -> Dict[str, Any]:
-    """Execute end-to-end preprocessing on an employer job description.
-
-    Cleans text, tokenizes, extracts mandatory vs optional skill requirements,
-    required experience, required education, and domain competencies.
-
-    Args:
-        jd_text: Raw job description string.
-
-    Returns:
-        Structured dictionary of job requirements with safe defaults.
-    """
+    """Parse a job description, including the mandatory/optional skill split."""
     return extract_structured_info(jd_text, is_resume=False)

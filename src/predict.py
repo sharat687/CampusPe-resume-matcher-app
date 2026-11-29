@@ -16,7 +16,7 @@ import numpy as np
 from pathlib import Path
 
 from src.preprocessing import preprocess_resume, preprocess_job_description, extract_structured_info
-from src.feature_extraction import extract_features
+from src.feature_extraction import FEATURE_VERSION, extract_features
 from src.utils import (
     clean_text,
     extract_skills_from_text,
@@ -99,6 +99,7 @@ def _train_model_from_dataset(model_path):
 
     try:
         model_path.parent.mkdir(parents=True, exist_ok=True)
+        model.feature_version_ = FEATURE_VERSION
         joblib.dump(model, model_path)
     except OSError:
         pass  # Read-only disk (some hosts): keep using the model in memory.
@@ -123,6 +124,9 @@ def _load_model():
     if model_path.exists():
         try:
             model = joblib.load(model_path)
+            if getattr(model, "feature_version_", None) != FEATURE_VERSION:
+                # Trained on older features (e.g. left on disk by a previous deploy). Retrain.
+                model = None
         except Exception:
             pass  # Corrupt file, or pickled with another sklearn version. Retrain below.
     if model is None:

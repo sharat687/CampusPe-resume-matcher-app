@@ -1,8 +1,9 @@
-"""CampusPe Resume-Job Matcher - Core Machine Learning Package.
+"""CampusPe resume/job matcher: the ML code behind the app.
 
-This package contains modular utilities, preprocessing pipelines, feature engineering,
-model training pipelines, and comprehensive evaluation tools for matching resumes with
-job descriptions based on multi-dimensional suitability scoring.
+utils.py does text cleaning and regex parsing, preprocessing.py turns raw text
+into structured fields, feature_extraction.py builds the 17 features,
+models.py trains the candidate models, evaluation.py scores them, and
+predict.py is the function the UI calls.
 """
 
 __version__ = "1.0.0"

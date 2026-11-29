@@ -14,6 +14,10 @@ from sklearn.metrics.pairwise import cosine_similarity
 from src.preprocessing import preprocess_job_description, preprocess_resume
 
 
+# Bump this whenever a feature's meaning changes. A saved model stamped with an
+# older version gets retrained by predict._load_model() instead of being reused.
+FEATURE_VERSION = "2026-11-29"
+
 FEATURE_NAMES: List[str] = [
     "skill_match_ratio",
     "mandatory_skill_match",

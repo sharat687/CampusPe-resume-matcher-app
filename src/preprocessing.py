@@ -96,11 +96,10 @@ def tokenize_text(cleaned_text: str) -> List[str]:
         except Exception:
             pass
 
-    # Regex fallback. The character class allows + # . / - so that c++, c# and .net
-    # survive, but the trailing \b needs a word character after it, so in practice
-    # "c++" comes out as "c" and ".net" as "net". NLTK also splits "c++" into
-    # "c", "+", "+", and the "+" tokens are then dropped.
-    return re.findall(r"\b[a-zA-Z0-9\+\#\./\-]+\b", cleaned_text)
+    # Regex fallback. A token starts with a letter or digit and may end in + or #,
+    # so "c++", "c#" and "node.js" survive whole.
+    # NOTE: NLTK's word_tokenize still splits "c++" into "c", "+", "+".
+    return re.findall(r"[a-zA-Z0-9][a-zA-Z0-9\+\#\./\-]*[a-zA-Z0-9\+\#]|[a-zA-Z0-9]", cleaned_text)
 
 
 def remove_stopwords(tokens: List[str]) -> List[str]:
@@ -124,10 +123,15 @@ def remove_stopwords(tokens: List[str]) -> List[str]:
 def _extract_mandatory_and_optional_skills(
     raw_text: str, all_skills: List[str]
 ) -> Tuple[List[str], List[str]]:
-    """Split JD skills into must-have and nice-to-have by looking for section headings.
+    """Split JD skills into must-have and nice-to-have.
 
-    We find the first "requirements"-style heading and the first "preferred"-style
-    heading and cut the text between them. Anything we can't place counts as mandatory.
+    Two signals:
+      1. Section headings. We find the first "requirements"-style heading and the
+         first "preferred"-style heading and cut the text between them.
+      2. Phrases inside a line ("Kafka would be a plus", "Go is optional"). These
+         only make the skills on that same line optional.
+    A skill that also appears as required somewhere else stays mandatory, and
+    anything we can't place counts as mandatory.
 
     Args:
         raw_text: The job description as given.
@@ -142,13 +146,13 @@ def _extract_mandatory_and_optional_skills(
     text_lower = raw_text.lower()
 
     # Phrases that start a nice-to-have section.
-    # NOTE: "optional" and "an advantage" are plain words, not headings. A line like
-    # "remote work optional" makes every skill after it count as optional.
     preferred_markers = [
         "preferred qualifications", "preferred skills", "nice to have", "good to have",
         "desired skills", "bonus points", "bonus qualifications", "plus points",
-        "optional", "would be a plus", "an advantage"
     ]
+
+    # Phrases that only mark their own line as optional.
+    inline_markers = ["optional", "would be a plus", "is a plus", "an advantage", "a bonus"]
 
     mandatory_markers = [
         "requirements", "required skills", "required qualifications", "minimum qualifications",
@@ -169,8 +173,6 @@ def _extract_mandatory_and_optional_skills(
 
     if preferred_pos != -1:
         # There is a nice-to-have section. Work out which block comes first.
-        # NOTE: when "preferred" comes before "requirements", the mandatory chunk runs
-        # to the end of the text and picks up responsibilities, benefits and so on.
         if mandatory_pos != -1 and mandatory_pos < preferred_pos:
             mandatory_chunk = raw_text[mandatory_pos:preferred_pos]
             preferred_chunk = raw_text[preferred_pos:]
@@ -180,23 +182,36 @@ def _extract_mandatory_and_optional_skills(
         else:
             mandatory_chunk = raw_text[:preferred_pos]
             preferred_chunk = raw_text[preferred_pos:]
+    else:
+        mandatory_chunk = raw_text
+        preferred_chunk = ""
 
-        mandatory_skills = extract_skills_from_text(mandatory_chunk)
-        optional_skills = extract_skills_from_text(preferred_chunk)
+    # Skills on lines like "Kafka would be a plus" move to the optional side,
+    # unless they're also asked for on a normal line.
+    marked_lines, plain_lines = [], []
+    for line in mandatory_chunk.splitlines():
+        if any(marker in line.lower() for marker in inline_markers):
+            marked_lines.append(line)
+        else:
+            plain_lines.append(line)
+    plain_mandatory = set(extract_skills_from_text("\n".join(plain_lines)))
+    inline_optional = set(extract_skills_from_text("\n".join(marked_lines))) if marked_lines else set()
 
-        # A skill listed in both sections stays mandatory.
-        optional_skills = [s for s in optional_skills if s not in mandatory_skills]
+    optional = set(extract_skills_from_text(preferred_chunk)) if preferred_chunk else set()
+    optional |= inline_optional - plain_mandatory
+    mandatory = plain_mandatory
 
-        # Skills mentioned outside both sections (the intro, say) are treated as mandatory.
-        assigned = set(mandatory_skills) | set(optional_skills)
-        for s in all_skills:
-            if s not in assigned:
-                mandatory_skills.append(s)
+    # Keep to the skills found in the whole JD, and a skill listed in both places stays mandatory.
+    known = set(all_skills)
+    mandatory &= known
+    optional = (optional & known) - mandatory
 
-        return sorted(list(set(mandatory_skills))), sorted(list(set(optional_skills)))
+    # Skills mentioned outside both sections (the intro, say) are treated as mandatory.
+    for skill in all_skills:
+        if skill not in mandatory and skill not in optional:
+            mandatory.add(skill)
 
-    # No nice-to-have section, so every skill counts as required.
-    return sorted(all_skills), []
+    return sorted(mandatory), sorted(optional)
 
 
 def extract_structured_info(text: Optional[str], is_resume: bool = True) -> Dict[str, Any]:

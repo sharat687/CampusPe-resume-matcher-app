@@ -11,7 +11,7 @@ A very high score is a warning sign, not a prize. Before trusting it, rule out i
 ### 1.1 Class imbalance (accuracy paradox)
 If 98% of candidates are "unsuitable", a dummy model that always predicts "unsuitable" is also 98% accurate:
 
-$$\text{Accuracy} = \frac{TP + TN}{TP + TN + FP + FN} = \frac{0 + 980}{0 + 980 + 0 + 20} = 98\%$$
+$$\text{Accuracy} = \frac{TP + TN}{TP + TN + FP + FN} = \frac{0 + 980}{0 + 980 + 0 + 20} = 0.98$$
 
 Here $TP = 0$, so the model finds no good candidates at all. Always compare against `DummyClassifier(strategy="most_frequent")`.
 

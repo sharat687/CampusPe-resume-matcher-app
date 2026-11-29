@@ -121,11 +121,14 @@ def save_model_comparison(results, best_model_name, save_path):
         f.write("| Model | MAE | RMSE | R² | Accuracy (3-class) |\n")
         f.write("|-------|-----|------|-----|--------------------|\n")
         
+        def _fmt(value):
+            return f"{value:.4f}" if isinstance(value, (int, float)) else "N/A"
+
         for name, metrics in results.items():
-            f.write(f"| {name} | {metrics.get('mae', 'N/A'):.4f} | "
-                   f"{metrics.get('rmse', 'N/A'):.4f} | "
-                   f"{metrics.get('r2', 'N/A'):.4f} | "
-                   f"{metrics.get('accuracy', 'N/A'):.4f} |\n")
+            f.write(f"| {name} | {_fmt(metrics.get('mae'))} | "
+                   f"{_fmt(metrics.get('rmse'))} | "
+                   f"{_fmt(metrics.get('r2'))} | "
+                   f"{_fmt(metrics.get('accuracy'))} |\n")
         
         f.write("\n## Detailed Results\n\n")
         for name, metrics in results.items():
@@ -276,8 +279,11 @@ def main():
             metrics["predictions"] = model.predict(X_test.values)
             all_results[name] = metrics
     
-    plot_results(all_results, y_test, str(PLOTS_DIR), feature_names=FEATURE_NAMES)
-    print(f"  Plots saved to {PLOTS_DIR}/")
+    try:
+        plot_results(test_metrics, str(PLOTS_DIR))
+        print(f"  Plots saved to {PLOTS_DIR}/")
+    except Exception as e:
+        print(f"  Warning: plot generation failed ({e}); continuing to save model.")
     
     # ---- Step 9: Save Best Model ----
     print(f"\n{'='*60}")
@@ -313,9 +319,13 @@ def main():
     comparison_data = {}
     for name, data in results.items():
         comparison_data[name] = {
-            k: v for k, v in data.items() 
-            if k != "model" and isinstance(v, (int, float, str))
+            k: v for k, v in data.get("val_metrics", {}).items()
+            if isinstance(v, (int, float))
         }
+        if name in all_results:
+            acc = all_results[name].get("classification", {}).get("accuracy")
+            if isinstance(acc, (int, float)):
+                comparison_data[name]["accuracy"] = acc
     
     save_model_comparison(
         comparison_data, 

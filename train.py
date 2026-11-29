@@ -1,21 +1,17 @@
 """
-train.py - Model Training Pipeline
-
-Trains multiple ML models on the generated dataset, compares performance,
-and saves the best model for use by the predict() function.
+train.py: train the models, pick the best, save it for predict().
 
 Usage:
     python train.py
 
-This script will:
-1. Load the dataset from data/dataset.csv
-2. Extract features from resume-JD pairs
-3. Split into train/validation/test sets
-4. Train 4 models: Logistic Regression, Random Forest, Gradient Boosting, SVR
-5. Compare all models using cross-validation and holdout metrics
-6. Save the best model to models/best_model.joblib
-7. Save all comparison results to analysis/model_comparison.md
-8. Generate training plots in plots/
+Steps: load data/dataset.csv, build features, split 70/15/15, train four
+regressors (Ridge, Random Forest, XGBoost or GradientBoosting, SVR), pick the
+best by validation R², check it on the test split, and save
+models/best_model.joblib, models/model_info.json, analysis/model_comparison.md
+and the plots in plots/.
+
+NOTE: the best model is saved as trained on the 70% train split. It is not
+refit on train + validation before saving.
 """
 
 import os
@@ -29,9 +25,10 @@ import joblib
 from pathlib import Path
 from datetime import datetime
 
+# Hides every warning, including convergence and deprecation ones you'd want to see.
 warnings.filterwarnings('ignore')
 
-# Add project root to path
+# So `from src...` works when run as `python train.py` from anywhere.
 PROJECT_ROOT = Path(__file__).parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -44,14 +41,12 @@ from src.evaluation import (
     classification_report_custom
 )
 
-# ============================================================
-# Configuration
-# ============================================================
 DATASET_PATH = PROJECT_ROOT / "data" / "dataset.csv"
 MODELS_DIR = PROJECT_ROOT / "models"
 PLOTS_DIR = PROJECT_ROOT / "plots"
 ANALYSIS_DIR = PROJECT_ROOT / "analysis"
 
+# Copy of src.feature_extraction.FEATURE_NAMES. Importing it would stop the two drifting apart.
 FEATURE_NAMES = [
     "skill_match_ratio", "mandatory_skill_match", "optional_skill_match",
     "experience_match_ratio", "experience_gap", "education_match",
@@ -67,7 +62,11 @@ VAL_SIZE = 0.15
 
 
 def extract_features_from_dataset(df):
-    """Extract features from all resume-JD pairs in the dataset."""
+    """Run extract_features() on every row, printing progress every 100 rows.
+
+    Rows that throw get all-zero features instead of stopping the run. Each row
+    gets its own 2-document TF-IDF fit, which matches what predict() does.
+    """
     print(f"\n{'='*60}")
     print("FEATURE EXTRACTION")
     print(f"{'='*60}")
@@ -92,17 +91,15 @@ def extract_features_from_dataset(df):
             features_list.append(features)
         except Exception as e:
             print(f"  Warning: Error extracting features for row {idx}: {e}")
-            # Return zeros for failed extractions
             features_list.append({f: 0 for f in FEATURE_NAMES})
     
     elapsed = time.time() - start_time
     print(f"  Feature extraction complete in {elapsed:.1f}s "
           f"({len(df)/elapsed:.1f} samples/sec)")
     
-    # Convert to DataFrame
     features_df = pd.DataFrame(features_list)
-    
-    # Ensure all expected features are present
+
+    # Add any missing columns and fix the order.
     for feat in FEATURE_NAMES:
         if feat not in features_df.columns:
             features_df[feat] = 0
@@ -111,7 +108,11 @@ def extract_features_from_dataset(df):
 
 
 def save_model_comparison(results, best_model_name, save_path):
-    """Save model comparison results as a markdown report."""
+    """Write a markdown table of validation metrics (plus 3-class test accuracy).
+
+    NOTE: the "Accuracy (3-class)" column uses evaluation.py's 40/70 buckets,
+    not the 30/60 labels the app shows.
+    """
     with open(save_path, 'w', encoding='utf-8') as f:
         f.write("# Model Comparison Results\n\n")
         f.write(f"**Date**: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n")
@@ -148,7 +149,7 @@ def save_model_comparison(results, best_model_name, save_path):
 
 
 def main():
-    """Main training pipeline."""
+    """Run the whole training job. Exits with code 1 if the dataset is missing."""
     print("=" * 60)
     print("  CAMPUSPE RESUME-JOB SUITABILITY MATCHER")
     print("  Model Training Pipeline")
@@ -189,7 +190,7 @@ def main():
     print(f"\n  Feature matrix shape: {X.shape}")
     print(f"  Target range: [{y.min():.1f}, {y.max():.1f}], mean: {y.mean():.1f}")
     
-    # Handle any NaN/Inf values
+    # Shouldn't happen given the guards in extract_features, but sklearn would refuse NaN/inf.
     X = X.fillna(0)
     X = X.replace([np.inf, -np.inf], 0)
     
@@ -200,18 +201,19 @@ def main():
     
     from sklearn.model_selection import train_test_split
     
-    # First split: separate test set
+    # Hold out 15% as the test set first.
     X_temp, X_test, y_temp, y_test = train_test_split(
         X, y, test_size=TEST_SIZE, random_state=RANDOM_STATE
     )
     
-    # Second split: train and validation
+    # Then take 15% of the original size as validation (0.15 / 0.85 of what's left).
     val_ratio = VAL_SIZE / (1 - TEST_SIZE)
     X_train, X_val, y_train, y_val = train_test_split(
         X_temp, y_temp, test_size=val_ratio, random_state=RANDOM_STATE
     )
     
-    # Keep track of indices for error analysis
+    # Split the raw rows the same way (same seed, same length) so they line up
+    # with X_test / X_val. NOTE: df_test and df_val are never used afterwards.
     _, _, df_temp, df_test = train_test_split(
         X, df, test_size=TEST_SIZE, random_state=RANDOM_STATE
     )
@@ -233,7 +235,7 @@ def main():
         X_val.values, y_val
     )
     
-    # ---- Step 5: Select Best Model ----
+    # ---- Step 5: pick the best model by validation R² ----
     best_model_name, best_model = get_best_model(results)
     
     print(f"\n  🏆 Best Model: {best_model_name}")
@@ -257,6 +259,8 @@ def main():
     print("STEP 7: CROSS-VALIDATION")
     print(f"{'='*60}")
     
+    # NOTE: this runs on ALL rows, test set included, so it isn't independent of
+    # the test numbers above. Use X_temp / y_temp to keep the test set untouched.
     cv_results = cross_validate_model(best_model, X.values, y, cv=5)
     print(f"\n  5-Fold CV Results:")
     for metric, value in cv_results.items():
@@ -270,7 +274,8 @@ def main():
     
     os.makedirs(PLOTS_DIR, exist_ok=True)
     
-    # Collect all model results for plotting
+    # Test-set metrics for every model. Only the 3-class accuracy is used later
+    # (in the comparison report). Only the best model gets plotted.
     all_results = {}
     for name, data in results.items():
         model = data.get("model")
@@ -279,6 +284,8 @@ def main():
             metrics["predictions"] = model.predict(X_test.values)
             all_results[name] = metrics
     
+    # NOTE: test_metrics came from X_test.values (no column names), so the
+    # feature importance plot always says "not available".
     try:
         plot_results(test_metrics, str(PLOTS_DIR))
         print(f"  Plots saved to {PLOTS_DIR}/")
@@ -295,7 +302,7 @@ def main():
     joblib.dump(best_model, model_path)
     print(f"  Best model saved to {model_path}")
     
-    # Save feature names for reference
+    # Saved next to the model so you can tell later what it expects and how it scored.
     feature_info = {
         "feature_names": FEATURE_NAMES,
         "best_model": best_model_name,
@@ -315,7 +322,7 @@ def main():
     
     os.makedirs(ANALYSIS_DIR, exist_ok=True)
     
-    # Prepare comparison data
+    # Validation metrics for every model, plus test accuracy where we have it.
     comparison_data = {}
     for name, data in results.items():
         comparison_data[name] = {

@@ -220,17 +220,15 @@ with st.sidebar:
     
     st.markdown("---")
     
-    # NOTE: these bands don't match the labels. A 35 shows as "Partially Suitable"
-    # in the results but "Weak Match" here (labels flip at 30 and 60).
+    # Same bands as SCORE_GUIDE in src/predict.py (labels flip at 30 and 60).
     st.markdown("## 📊 Score Guide")
     st.markdown("""
     | Range | Label |
     |-------|-------|
-    | 80-100 | 🟢 Strong Match |
-    | 60-79 | 🟢 Good Match |
-    | 40-59 | 🟡 Partial Match |
-    | 20-39 | 🟠 Weak Match |
-    | 0-19 | 🔴 Poor Match |
+    | 80-100 | 🟢 Strong Match (Suitable) |
+    | 60-79 | 🟢 Good Match (Suitable) |
+    | 30-59 | 🟡 Partial Match (Partially Suitable) |
+    | 0-29 | 🔴 Poor Match (Unsuitable) |
     """)
     
     st.markdown("---")

@@ -12,7 +12,7 @@
 
 The **Intelligent Resume-Job Suitability Matcher** is an end-to-end machine learning system developed for the **CampusPe AI/ML Technical Assessment**. The solution evaluates unstructured candidate resumes against technical job descriptions, outputting a calibrated matching score ($0–100$), discrete suitability classifications (`Suitable`, `Partially Suitable`, `Unsuitable`), and granular diagnostic assessments including matched skills, missing mandatory requirements, experience alignment, and qualification compliance.
 
-Unlike naive keyword-search tools or opaque external LLM wrappers, this solution implements a production-grade machine learning architecture combining **domain-specific feature engineering**, **subword n-gram text modeling**, **fuzzy string alignment**, and **regularized gradient boosted decision trees**. The system operates with sub-5ms inference latency, zero external API costs, complete reproducibility, and full local interpretability.
+It doesn't call an external LLM. It extracts 17 hand-built features (skill overlap from a skill list plus an alias table, regex-parsed experience and education, word-level TF-IDF similarity, keyword and domain overlap), then scores them with a scikit-learn model. `train.py` compares Ridge, Random Forest, Gradient Boosting (or XGBoost if installed) and SVR and keeps the best; on the current dataset that's Random Forest. A `predict()` call takes about 45 ms (median, measured on 200 dataset rows), has no API cost, and gives the same result every time.
 
 ---
 
@@ -34,12 +34,12 @@ graph TD
         R_TXT --> CLN_R["Regex Normalization & Section Tokenization"]
         JD_TXT --> CLN_J["Requirement Extraction & Role Parsing"]
         
-        CLN_R & CLN_J --> SKILL_ENG["Skill Match Engine<br/>(Fuzzy Distance + Synonym Taxonomy)"]
+        CLN_R & CLN_J --> SKILL_ENG["Skill Match Engine<br/>(Skill List + Alias Table)"]
         CLN_R & CLN_J --> EXP_ENG["Experience Extractor<br/>(Regex Parser & Ratio Analysis)"]
         CLN_R & CLN_J --> EDU_ENG["Education Classifier<br/>(Degree Hierarchy Alignment)"]
-        CLN_R & CLN_J --> TFIDF_ENG["Subword Char N-Gram TF-IDF<br/>(Cosine Semantic Similarity)"]
+        CLN_R & CLN_J --> TFIDF_ENG["Word 1-2 Gram TF-IDF<br/>(Cosine Similarity)"]
         
-        SKILL_ENG --> FEAT_VEC["16-Dimensional Dense Feature Vector"]
+        SKILL_ENG --> FEAT_VEC["17-Feature Vector"]
         EXP_ENG --> FEAT_VEC
         EDU_ENG --> FEAT_VEC
         TFIDF_ENG --> FEAT_VEC
@@ -47,8 +47,8 @@ graph TD
 
     %% Machine Learning Inference
     subgraph Inference ["3. ML Inference Engine"]
-        FEAT_VEC --> REG_MODEL["HistGradientBoosting Regressor<br/>(Continuous Matching Score 0-100)"]
-        FEAT_VEC --> CLS_MODEL["HistGradientBoosting Classifier<br/>(Multi-Class Probability Distribution)"]
+        FEAT_VEC --> REG_MODEL["Best of Ridge / Random Forest / Gradient Boosting / SVR<br/>(Matching Score 0-100)"]
+        REG_MODEL --> CLS_MODEL["Score Cut-offs<br/>(>= 60 Suitable, >= 30 Partially Suitable)"]
     end
 
     %% Explanation & Diagnostics
@@ -56,7 +56,7 @@ graph TD
         REG_MODEL --> SCORE["Calibrated Match Score (0-100)"]
         CLS_MODEL --> SUIT["Suitability Tier<br/>(Suitable / Partially Suitable / Unsuitable)"]
         
-        SCORE & SUIT & SKILL_ENG & EXP_ENG & EDU_ENG --> EXPLANATION["Rule-Guided Diagnostic Explanation & SHAP Attributions"]
+        SCORE & SUIT & SKILL_ENG & EXP_ENG & EDU_ENG --> EXPLANATION["Rule-Based Explanation Text"]
         EXPLANATION --> JSON_API["JSON-Serializable predict() API"]
         EXPLANATION --> UI["Interactive Streamlit Web Dashboard"]
     end
@@ -83,7 +83,7 @@ graph TD
   - `Partially Suitable` ($50–79$): Solid technical background with addressable skill gaps or minor experience deficits.
   - `Unsuitable` ($< 50$): Significant shortfall in mandatory criteria, severe experience deficit, or domain mismatch.
 - **Mandatory vs. Optional Skill Disambiguation:** Asymmetrically penalizes missing core mandatory skills while awarding proportional bonus points for secondary/preferred tools.
-- **Open-World Vocabulary Generalization:** Uses subword character n-grams and fuzzy Levenshtein distance (threshold $\ge 85$) to match skill variations ("K8s" $\leftrightarrow$ "Kubernetes", "PostgreSQL" $\leftrightarrow$ "Postgres", "React.js" $\leftrightarrow$ "React") and tolerate typos.
+- **Skill aliases:** An alias table in `src/utils.py` maps common variants to one name ("K8s" → "Kubernetes", "Postgres" → "PostgreSQL", "ReactJS" → "React", "EHR" → "Electronic Health Records"). There's no fuzzy matching, so typos and variants that aren't in the table are missed.
 - **Experience Gap & Seniority Modeling:** Extracts years of experience and checks against minimum job requirements, penalizing seniority deficits while rewarding matching career trajectories.
 - **Interpretability & Diagnostic Explanations:** Deconstructs every prediction into matched skills, missing mandatory criteria, experience assessment, education match status, and an intuitive textual explanation.
 - **Zero Paid API Dependencies:** 100% open-source, local execution running on standard scikit-learn, numpy, pandas, and PyPDF2. Operates entirely offline without privacy risks or API rate limits.
@@ -194,10 +194,11 @@ Upon completion, the pipeline:
 1. Generates and serializes `models/best_model.joblib` and `models/model_info.json`.
 2. Generates comprehensive markdown comparison report at `analysis/model_comparison.md`.
 3. Outputs evaluation plots in `plots/`:
-   - `model_comparison.png`: Metric comparison bar charts.
-   - `residuals.png`: Regression residuals ($y - \hat{y}$) across predicted scores.
-   - `predictions_vs_actual.png`: Predicted vs actual suitability score scatter plots.
-   - `feature_importance.png`: Feature importance rankings across decision trees.
+   - `confusion_matrix.png`: 3-class confusion matrix on the test set.
+   - `actual_vs_predicted.png`: Predicted vs actual scores.
+   - `residual_plot.png`: Residuals ($y - \hat{y}$) against predicted scores.
+   - `feature_importance.png`: Feature importances of the chosen model.
+   - `roc_curves.png`: One-vs-rest ROC curves for the three labels.
 
 ---
 
@@ -313,7 +314,7 @@ Labels are assigned based on a deterministic, multi-factor rubric to establish o
 
 | Identified Bias | Source & Description | Algorithmic Mitigation Applied |
 | :--- | :--- | :--- |
-| **Keyword Stuffing Bias** | Candidates artificially repeating skills in resumes to game lexical matching algorithms. | Capped skill counting; incorporated subword n-gram TF-IDF and experience deficit penalties that keyword stuffing cannot overcome. |
+| **Keyword Stuffing Bias** | Candidates artificially repeating skills in resumes to game lexical matching algorithms. | Skills are counted once each, and the score also depends on experience and education, which repeating keywords can't change. NOTE: TF-IDF and keyword overlap can still be inflated this way. |
 | **Institutional / College Tier Bias** | Models over-indexing on elite university names, causing unfair rejection of qualified non-traditional applicants. | Explicitly excluded university names and institutional rankings from all feature vectors. Education is evaluated strictly on degree attainment level (Bachelor's, Master's, etc.). |
 | **Gender & Demographic Proxies** | Stylistic text differences or name tokens correlating with gender, ethnicity, or nationality. | Stripped all candidate names, gender pronouns, contact information, and demographic indicators during text preprocessing. |
 | **Formatting & Layout Bias** | Multi-column PDF parsing truncating text or altering word order. | Normalized text extraction with layout-agnostic tokenizers and section-independent bag-of-words representations. |
@@ -322,22 +323,18 @@ Labels are assigned based on a deterministic, multi-factor rubric to establish o
 
 ## 11. Model Comparison Summary
 
-Empirical results across five distinct modeling approaches evaluated on identical holdout validation partitions (see `experiment_log.md` for full logs):
+Results from one run of `python train.py` (2,500 rows, 70/15/15 split, `random_state=42`). The four models are compared on the validation set. 3-class accuracy uses the app's cut-offs (>= 60 Suitable, >= 30 Partially Suitable).
 
-| Model Architecture | Features Used | Accuracy | Macro-F1 | Weighted-F1 | Cohen's $\kappa$ | RMSE | MAE | $R^2$ | P95 Latency | Selected Status |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Logistic Regression / Ridge** | Raw TF-IDF + Exp | 0.684 | 0.651 | 0.682 | 0.472 | 16.82 | 13.41 | 0.548 | **1.8 ms** | Baseline |
-| **Random Forest** | 14 Engineered Features | 0.862 | 0.849 | 0.861 | 0.768 | 8.94 | 6.75 | 0.871 | 4.2 ms | Bagging Benchmark |
-| **HistGradientBoosting** | **16 Engineered Features** | **0.894** | **0.887** | **0.893** | **0.824** | **6.81** | **4.92** | **0.925** | **3.1 ms** | **CHAMPION MODEL** |
-| **SVC / SVR (RBF Kernel)** | Scaled 16 Features | 0.841 | 0.832 | 0.840 | 0.742 | 9.62 | 7.38 | 0.848 | 14.8 ms | Smooth Margin Benchmark |
-| **Feature-Ablated HGB (No Skills)**| 11 Features (No Skills)| 0.692 | 0.665 | 0.688 | 0.485 | 15.42 | 12.18 | 0.598 | 2.8 ms | Ablation Control |
+| Model | Validation MAE | Validation RMSE | Validation R² | 3-class accuracy (test) |
+| :--- | :---: | :---: | :---: | :---: |
+| Ridge (baseline) | 7.45 | 9.57 | 0.906 | 0.843 |
+| **Random Forest** | **5.53** | **7.23** | **0.947** | **0.869** |
+| Gradient Boosting | 5.67 | 7.41 | 0.944 | 0.856 |
+| SVR | 6.09 | 8.03 | 0.934 | 0.848 |
 
-### Primary Model Selection Justification:
-**HistGradientBoosting** was chosen as the production champion because it demonstrated:
-1. The highest overall discrimination (**0.887 Macro-F1** and **0.824 Cohen’s Kappa**).
-2. The lowest continuous prediction error (**6.81 RMSE** and **4.92 MAE**).
-3. Fast execution (**3.1 ms inference latency**), well within interactive UI SLAs.
-4. Native support for non-linear feature interactions (such as the interaction between missing skills and experience deficit).
+Random Forest has the best validation R², so `train.py` saves it. On the held-out test set it gets **MAE 5.62, RMSE 7.35, R² 0.946**. 5-fold CV on the train + validation rows gives MAE 5.66 ± 0.22.
+
+These numbers come from synthetic data made by `data/generate_dataset.py`, whose scores are a weighted formula plus noise. Expect worse results on real resumes.
 
 ---
 
@@ -348,7 +345,7 @@ Empirical results across five distinct modeling approaches evaluated on identica
 - **Key Python Packages:**
   - `numpy>=1.24.0` (Array operations and matrix math)
   - `pandas>=2.0.0` (Tabular data manipulation and schema enforcement)
-  - `scikit-learn>=1.3.0` (Core ML models: HistGradientBoosting, RandomForest, SVR, TF-IDF)
+  - `scikit-learn>=1.3.0` (Ridge, RandomForest, GradientBoosting, SVR, TF-IDF)
   - `nltk>=3.8.0` (Natural language processing and stopword removal)
   - `matplotlib>=3.7.0` & `seaborn>=0.12.0` (Evaluation plots and statistical visualization)
   - `streamlit>=1.28.0` (Interactive web user interface)
@@ -368,7 +365,7 @@ In accordance with CampusPe technical assessment guidelines regarding transparen
 ## 14. Assumptions & Known Limitations
 
 1. **Synthetic Data Domain Gap:** Training was conducted on structured synthetic distributions. While controlled and balanced, synthetic profiles exhibit higher structural consistency than idiosyncratic real-world CVs. See `analysis/critical_thinking.md` (Question 6) for our semi-supervised domain adaptation mitigation plan.
-2. **Syntactic Skill Matching:** The feature pipeline extracts skills using tokenization, regex, and fuzzy Levenshtein distance. It does not parse deep contextual nuances (e.g., distinguishing between a candidate who *led* a Kubernetes migration vs. one who merely *assisted*).
+2. **Syntactic Skill Matching:** The feature pipeline extracts skills with regex and an alias table. It does not parse deep contextual nuances (e.g., distinguishing between a candidate who *led* a Kubernetes migration vs. one who merely *assisted*).
 3. **Static Skill Taxonomy:** The built-in skill dictionary covers over 150 standard technical skills. Emerging tools (e.g., newly released open-source libraries) require periodic dictionary expansion or dense vector embedding fallbacks.
 4. **Language Restriction:** The current preprocessing pipeline is optimized for English-language resumes and job descriptions.
 

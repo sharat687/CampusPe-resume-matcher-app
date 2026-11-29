@@ -108,11 +108,7 @@ def extract_features_from_dataset(df):
 
 
 def save_model_comparison(results, best_model_name, save_path):
-    """Write a markdown table of validation metrics (plus 3-class test accuracy).
-
-    NOTE: the "Accuracy (3-class)" column uses evaluation.py's 40/70 buckets,
-    not the 30/60 labels the app shows.
-    """
+    """Write a markdown table of validation metrics (plus 3-class test accuracy)."""
     with open(save_path, 'w', encoding='utf-8') as f:
         f.write("# Model Comparison Results\n\n")
         f.write(f"**Date**: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n")
